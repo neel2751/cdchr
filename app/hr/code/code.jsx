@@ -13,7 +13,7 @@ import {
 import Image from "next/image";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
-import { Loader2, QrCode } from "lucide-react";
+import { ChevronDown, Loader2, MapPin, QrCode, RefreshCw } from "lucide-react";
 import {
   Select,
   SelectContent,
@@ -49,6 +49,12 @@ export default function OfficeQRCode({ siteId, className }) {
   const [tokenExpired, setTokenExpired] = useState(false);
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [isRequesting, setIsRequesting] = useState(false);
+  // When the code on screen stops working, for the countdown under it.
+  const [expiresAt, setExpiresAt] = useState(null);
+  // Why there is no code, when the server refused one. Shown as it is: the
+  // dialog used to say "The QR code has expired" for every failure, including
+  // ones where no code was ever issued.
+  const [requestError, setRequestError] = useState("");
   // Read once, lazily, rather than in an effect: an effect that seeds state
   // from storage is the cascading-render pattern, and the value is available
   // synchronously anyway.
@@ -151,6 +157,8 @@ export default function OfficeQRCode({ siteId, className }) {
   const generateQRCode = async () => {
     setQrData("");
     setTokenExpired(false);
+    setRequestError("");
+    setExpiresAt(null);
     currentTokenRef.current = "";
     setIsDialogOpen(true);
     setIsRequesting(true);
@@ -162,7 +170,7 @@ export default function OfficeQRCode({ siteId, className }) {
         locationId: !siteId && effectiveLocationId ? effectiveLocationId : null,
       });
       if (!res?.success) {
-        setTokenExpired(true);
+        setRequestError(res?.message || "Could not get a code. Try again.");
         return;
       }
 
@@ -170,6 +178,7 @@ export default function OfficeQRCode({ siteId, className }) {
       setShownLocation(locationName || "");
       currentTokenRef.current = token;
       setQrData(qrDataUrl);
+      setExpiresAt(new Date(expiresAt).getTime());
 
       // The code's own lifetime, read from the server's answer rather than
       // assumed here — the two drifting apart is how a screen ends up showing
@@ -178,7 +187,7 @@ export default function OfficeQRCode({ siteId, className }) {
       expiryTimerRef.current = setTimeout(clearCode, Math.max(0, msLeft));
     } catch (err) {
       console.log("Could not request a code:", err);
-      setTokenExpired(true);
+      setRequestError("Could not get a code. Check the connection and try again.");
     } finally {
       setIsRequesting(false);
     }
@@ -193,12 +202,22 @@ export default function OfficeQRCode({ siteId, className }) {
     }
   };
 
+
+  const closeDialog = () => {
+    setIsDialogOpen(false);
+    setQrData("");
+    setTokenExpired(false);
+    setRequestError("");
+  };
+
+  const hasCode = Boolean(qrData) && !tokenExpired;
+
   return (
-    <div className="space-y-2">
+    <div className="space-y-3">
       {needsChoice ? (
         <div className="space-y-1">
           <Select value={locationId} onValueChange={chooseLocation}>
-            <SelectTrigger className="w-full">
+            <SelectTrigger className="h-11 w-full">
               <SelectValue placeholder="Which office is this screen in?" />
             </SelectTrigger>
             <SelectContent>
@@ -209,54 +228,9 @@ export default function OfficeQRCode({ siteId, className }) {
               ))}
             </SelectContent>
           </Select>
-          <p className="text-[11px] text-gray-500">
-            Remembered in this browser only. To fix the answer to this screen
-            so nobody has to pick again, an administrator can register it
-            against an office under Reception &rarr; Devices.
+          <p className="text-xs text-slate-500">
+            Remembered in this browser only.
           </p>
-        </div>
-      ) : null}
-
-      {!siteId && myDeviceId ? (
-        <div className="rounded-md border bg-gray-50 p-2 text-[11px] text-gray-600">
-          {boundLocationId && enrolled?.locationName ? (
-            <p>
-              Attendance scanned here is recorded at{" "}
-              <strong>{enrolled.locationName}</strong>
-              {enrolled.source === "screen"
-                ? " — this screen is registered to it."
-                : " — from this reception account. Registering the screen"
-                  + " itself, using the ID below, keeps it right even if"
-                  + " somebody else signs in."}
-            </p>
-          ) : (
-            <p>
-              This screen is not registered to an office. An administrator can
-              register it under Reception, using the ID below, so nobody has to
-              choose each time.
-            </p>
-          )}
-          <div className="mt-1 flex items-center gap-2">
-            <span className="shrink-0">Screen ID:</span>
-            <code className="truncate rounded bg-white px-1 py-0.5 font-mono">
-              {myDeviceId}
-            </code>
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-6 px-2 text-[11px]"
-              onClick={() => {
-                // Clipboard needs a secure context and can be refused; the ID
-                // is on screen either way, so a failure just means typing it.
-                navigator.clipboard
-                  ?.writeText(myDeviceId)
-                  .then(() => setCopied(true))
-                  .catch(() => setCopied(false));
-              }}
-            >
-              {copied ? "Copied" : "Copy"}
-            </Button>
-          </div>
         </div>
       ) : null}
 
@@ -268,59 +242,155 @@ export default function OfficeQRCode({ siteId, className }) {
           className,
         )}
       >
-        <QrCode />
-        Request Code
+        <QrCode className="size-5" />
+        Request a code
       </Button>
 
-      <Dialog open={isDialogOpen} onOpenChange={setIsDialogOpen}>
-        <DialogContent className="w-full sm:max-w-sm max-h-screen overflow-y-auto bg-white rounded-lg shadow-lg p-6">
-          <DialogHeader>
-            <DialogTitle>
-              {tokenExpired ? "QR Code Expired" : "Scan to Continue"}
+      {/* Setup details for an administrator, folded away. They used to sit
+          open in the middle of the attendance card, a hardware fingerprint
+          and enrolment instructions addressed to nobody standing at the desk. */}
+      {!siteId && myDeviceId ? (
+        <details className="group text-xs text-slate-500">
+          <summary className="flex cursor-pointer list-none items-center gap-1.5 select-none hover:text-slate-700">
+            <MapPin className="size-3.5 shrink-0" aria-hidden />
+            <span className="truncate">
+              {boundLocationId && enrolled?.locationName
+                ? `Recording at ${enrolled.locationName}`
+                : "This screen is not registered to an office"}
+            </span>
+            <ChevronDown
+              className="ml-auto size-3.5 shrink-0 transition-transform group-open:rotate-180"
+              aria-hidden
+            />
+          </summary>
+          <div className="mt-2 space-y-2 rounded-lg border bg-slate-50 p-3 text-slate-600">
+            {boundLocationId && enrolled?.locationName ? (
+              <p>
+                Attendance scanned here is recorded at{" "}
+                <strong>{enrolled.locationName}</strong>
+                {enrolled.source === "screen"
+                  ? ". This screen is registered to it."
+                  : ", from this reception account. Registering the screen"
+                    + " itself, using the ID below, keeps it right even if"
+                    + " somebody else signs in."}
+              </p>
+            ) : (
+              <p>
+                An administrator can register this screen to an office under
+                Reception &rarr; Devices, using the ID below, so nobody has to
+                choose each time.
+              </p>
+            )}
+            <div className="flex items-center gap-2">
+              <span className="shrink-0">Screen ID</span>
+              <code className="min-w-0 truncate rounded bg-white px-1.5 py-0.5 font-mono text-[11px]">
+                {myDeviceId}
+              </code>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-6 px-2 text-[11px]"
+                onClick={() => {
+                  // Clipboard needs a secure context and can be refused; the
+                  // ID is on screen either way, so a failure just means typing.
+                  navigator.clipboard
+                    ?.writeText(myDeviceId)
+                    .then(() => setCopied(true))
+                    .catch(() => setCopied(false));
+                }}
+              >
+                {copied ? "Copied" : "Copy"}
+              </Button>
+            </div>
+          </div>
+        </details>
+      ) : null}
+
+      <Dialog
+        open={isDialogOpen}
+        onOpenChange={(next) => (next ? setIsDialogOpen(true) : closeDialog())}
+      >
+        <DialogContent className="max-h-screen w-full overflow-y-auto sm:max-w-md">
+          <DialogHeader className="text-center sm:text-center">
+            <DialogTitle className="text-xl">
+              {requestError
+                ? "No code this time"
+                : tokenExpired
+                  ? "Code expired"
+                  : "Scan with your phone"}
             </DialogTitle>
             <DialogDescription>
-              {tokenExpired
-                ? "The QR code has expired. Please generate a new one."
-                : `Employees can scan this QR code to proceed and choose their action. Each code works once.${
-                    shownLocation ? ` Recording against ${shownLocation}.` : ""
-                  }`}
+              {requestError
+                ? requestError
+                : tokenExpired
+                  ? "This code has run out. Request a new one."
+                  : "Scan it from your account on your phone to clock in, take a break or clock out. Each code works once."}
             </DialogDescription>
           </DialogHeader>
-          <div className="my-4 flex justify-center">
-            {qrData && !tokenExpired ? (
+          <div className="flex flex-col items-center gap-3 py-2">
+            {hasCode ? (
               <Image
                 src={qrData}
-                alt="QR Code"
-                width={250}
-                height={250}
-                className="w-60 h-60 object-contain"
+                alt="Clock-in code"
+                width={288}
+                height={288}
+                className="size-72 rounded-lg border object-contain p-2"
               />
             ) : (
-              <div className="w-48 h-48 bg-gray-200 flex items-center justify-center rounded-md text-sm text-gray-600">
+              <div className="flex size-72 items-center justify-center rounded-lg border border-dashed bg-slate-50 text-sm text-slate-500">
                 {isRequesting ? (
-                  <Loader2 className="size-6 animate-spin text-gray-500" />
-                ) : tokenExpired ? (
-                  "QR Expired"
+                  <Loader2 className="size-8 animate-spin text-slate-400" />
                 ) : (
-                  "Click Request Code"
+                  <QrCode className="size-16 text-slate-300" aria-hidden />
                 )}
               </div>
             )}
+            {hasCode ? (
+              <div className="text-center text-sm text-slate-600">
+                {shownLocation ? (
+                  <p>
+                    Recording at{" "}
+                    <span className="font-medium text-slate-900">
+                      {shownLocation}
+                    </span>
+                  </p>
+                ) : null}
+                {expiresAt ? <CodeCountdown until={expiresAt} /> : null}
+              </div>
+            ) : null}
           </div>
-          <DialogFooter>
-            <Button
-              className="w-full bg-red-500 hover:bg-red-600"
-              onClick={() => {
-                setIsDialogOpen(false);
-                setQrData("");
-                setTokenExpired(false);
-              }}
-            >
-              {tokenExpired ? "Close" : "Cancel"}
+          <DialogFooter className="gap-2 sm:justify-center">
+            <Button variant="outline" className="h-11 flex-1" onClick={closeDialog}>
+              Close
             </Button>
+            {!hasCode && !isRequesting ? (
+              <Button
+                className="h-11 flex-1 bg-indigo-600 hover:bg-indigo-700"
+                onClick={generateQRCode}
+              >
+                <RefreshCw />
+                New code
+              </Button>
+            ) : null}
           </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>
+  );
+}
+
+/** Seconds left on the code on screen. Purely a display: the timer above is
+ *  what actually takes the code down. */
+function CodeCountdown({ until }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [until]);
+  const seconds = Math.max(0, Math.ceil((until - now) / 1000));
+  return (
+    <p className="tabular-nums text-slate-500" aria-live="off">
+      Expires in {seconds}s
+    </p>
   );
 }

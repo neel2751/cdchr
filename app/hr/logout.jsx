@@ -1,102 +1,119 @@
 "use client";
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  AlertDialogTrigger,
-} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import { checkPassword } from "@/server/receptionServer/receptionServer";
+import { Loader2, LogOut } from "lucide-react";
 import { signOut } from "next-auth/react";
 import React from "react";
-import { toast } from "sonner";
 
+/**
+ * Signing the desk out.
+ *
+ * Asks for the desk's password, so a visitor cannot sign the screen out and
+ * leave it on the login page. One dialog: this used to be an "Are you
+ * absolutely sure?" alert that then opened a second dialog for the password,
+ * two confirmations for one action.
+ *
+ * There is no length check here. It refused anything over 20 characters,
+ * which the password rules (lib/passwordStrength.js) have no upper limit on,
+ * so a desk with a long password could not sign out at all. The server
+ * compares the password; that is the only check that matters.
+ */
 export default function ReceptionLogout() {
   const [open, setOpen] = React.useState(false);
+  const [error, setError] = React.useState("");
+  const [pending, setPending] = React.useState(false);
+
+  const onOpenChange = (next) => {
+    setOpen(next);
+    if (!next) setError("");
+  };
+
   const handleLogout = async (e) => {
     e.preventDefault();
-    const formData = new FormData(e.currentTarget);
-    const password = formData.get("password");
+    const password = new FormData(e.currentTarget).get("password");
     if (!password) {
-      toast.error("Please enter your password to confirm logout.");
+      setError("Enter the desk password to sign out.");
       return;
     }
-    if (password.length < 8 || password.length > 20) {
-      toast.error("Password must be between 8 and 20 characters.");
-      return;
+    setPending(true);
+    setError("");
+    try {
+      const result = await checkPassword(password);
+      if (result?.success) {
+        await signOut();
+        return;
+      }
+      setError(result?.message || "That password is not right.");
+    } catch {
+      setError("Could not check the password. Try again.");
+    } finally {
+      setPending(false);
     }
-    const result = await checkPassword(password);
-    if (result.success) {
-      setOpen(false);
-      signOut();
-      //   window.location.href = "/login"; // Redirect to login page
-    } else {
-      toast.error(result.message || "Invalid password. Please try again.");
-    }
-    // we need password for the logout
   };
+
   return (
     <>
-      <AlertDialog>
-        <AlertDialogTrigger asChild>
-          <Button variant="outline">Logout</Button>
-        </AlertDialogTrigger>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Are you absolutely sure?</AlertDialogTitle>
-            <AlertDialogDescription>
-              This action will log you out of the system. You will need to log
-              in again to access your account.
-              <br />
-              Are you sure you want to proceed?
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={() => setOpen(true)}
-              className="bg-red-500 text-white hover:bg-red-600"
-            >
-              Continue
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent>
-          <form onSubmit={handleLogout}>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="text-slate-600"
+        onClick={() => setOpen(true)}
+      >
+        <LogOut />
+        <span className="hidden sm:inline">Sign out</span>
+      </Button>
+      <Dialog open={open} onOpenChange={onOpenChange}>
+        <DialogContent className="sm:max-w-sm">
+          <form onSubmit={handleLogout} className="space-y-4">
             <DialogHeader>
-              <DialogTitle>Logout Confirmation</DialogTitle>
+              <DialogTitle>Sign out of the desk</DialogTitle>
               <DialogDescription>
-                Please enter your password to confirm logout.
+                Enter the reception password to sign this screen out.
               </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-2">
+              <Label htmlFor="desk-password">Password</Label>
               <Input
                 type="password"
-                id="password"
+                id="desk-password"
                 name="password"
-                placeholder="Enter your password"
-                className="mb-4"
+                autoComplete="current-password"
+                autoFocus
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? "desk-password-error" : undefined}
               />
+              {error ? (
+                <p
+                  id="desk-password-error"
+                  className="text-sm text-destructive"
+                >
+                  {error}
+                </p>
+              ) : null}
+            </div>
+            <DialogFooter className="gap-2">
               <Button
-                type="submit"
-                className="w-full bg-red-500 text-white hover:bg-red-600"
+                type="button"
+                variant="outline"
+                onClick={() => onOpenChange(false)}
               >
-                Confirm Logout
+                Cancel
               </Button>
-            </DialogHeader>
+              <Button type="submit" variant="destructive" disabled={pending}>
+                {pending ? <Loader2 className="animate-spin" /> : null}
+                Sign out
+              </Button>
+            </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>

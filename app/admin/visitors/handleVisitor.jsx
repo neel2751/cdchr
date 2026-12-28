@@ -98,13 +98,19 @@ export default function HandleVisitor({
     {
       name: "visitorPhone",
       labelText: "Phone Number",
-      type: "number",
+      // `tel`, not `number`: a phone number is not a quantity, and a number
+      // input offers a spinner and accepts "1e5".
+      type: "tel",
       placeholder: "Enter visitor's phone number",
       validationOptions: {
         required: "Phone number is required",
+        // This demanded exactly 10 digits, which refuses every UK mobile
+        // (07…, 11 digits) and any number written with +44. No spaces, so
+        // the same number typed twice still matches the returning-visitor
+        // lookup in handleOrUpdateVisitor.
         pattern: {
-          value: /^\d{10}$/,
-          message: "Phone number must be 10 digits",
+          value: /^\+?\d{10,15}$/,
+          message: "Enter 10 to 15 digits, no spaces (a leading + is fine)",
         },
       },
     },
