@@ -55,6 +55,11 @@ export const useSubmitMutation = ({
         if (onSuccessMessage) {
           toast.success(onSuccessMessage(response?.message));
         }
+        // It worked, but with something the person has to know — days booked
+        // as unpaid, for one. Longer than a success, which says nothing new.
+        if (response?.warning) {
+          toast.warning(response.warning, { duration: 12000 });
+        }
         onClose();
       } else {
         console.log(`Under this function is ${mutationFn}`, response);

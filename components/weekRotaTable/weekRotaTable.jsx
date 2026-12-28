@@ -43,6 +43,8 @@ import {
 } from "../ui/dialog";
 import { useTerms } from "@/app/admin/providers";
 import { entryKind } from "@/lib/rotaCategories";
+import { markOnLeave, ON_LEAVE, putShiftBack } from "@/lib/rotaLeave";
+import { useRefreshRotas } from "@/components/rotaLeave/useRotaLeave";
 
 const WeekRotaTable = ({
   currentWeek,
@@ -52,7 +54,10 @@ const WeekRotaTable = ({
   isLoading,
   queryKey,
   handleOnClose = () => {},
+  // Told the new version number after a save, by a screen that stays open.
+  onSaved = () => {},
 }) => {
+  const refreshRotas = useRefreshRotas();
   const { data: categories = [] } = useFetchSelectQuery({
     fetchFn: getSelectAttendanceCategory,
     queryKey: ["selectCategories"],
@@ -103,6 +108,16 @@ const WeekRotaTable = ({
    */
   const nonWorking = (day, date) => day === "Sun" || isClosedDay(date);
 
+  /** The everyday shift, for a day with nothing to copy. */
+  const everydayShift = {
+    category: workValue,
+    startTime: hoursFor(workValue)[0],
+    endTime: hoursFor(workValue)[1],
+  };
+
+  /** Is this person on approved leave all that day? */
+  const onLeave = (schedule, date) => schedule.approvedLeaveDates?.includes(date);
+
   const findMostCommonCategory = (schedule = []) => {
     const frequency = schedule.reduce((acc, dayEntry) => {
       const category = dayEntry?.category;
@@ -135,10 +150,13 @@ const WeekRotaTable = ({
 
           // Choosing a category brings its rule with it: a day off loses its
           // hours and place, and a category with set hours fills them in.
+          // The shift kept from before leave goes too: this day has been
+          // decided by hand.
           const categoryChange = (entry) => {
             if (field !== "category") return {};
             const kind = kindOf(value);
-            if (kind === "off") return { kind, startTime: "00:00", endTime: "00:00", site: undefined };
+            if (kind === "off")
+              return { kind, startTime: "00:00", endTime: "00:00", site: undefined, beforeLeave: undefined };
             const c = categoryFor(value);
             const hours =
               c?.startTime && c?.endTime
@@ -146,7 +164,7 @@ const WeekRotaTable = ({
                 : entry?.startTime && entry.startTime !== "00:00"
                   ? {}
                   : { startTime: "09:00", endTime: "17:00" };
-            return { kind, ...hours, ...(kind === "place" ? {} : { site: undefined }) };
+            return { kind, ...hours, beforeLeave: undefined, ...(kind === "place" ? {} : { site: undefined }) };
           };
 
           if (existingDayIndex !== -1) {
@@ -199,30 +217,30 @@ const WeekRotaTable = ({
           if (schedule.employeeId === employeeId) {
             return {
               ...schedule,
-              schedule: parsedData.map((entry) => ({
-                ...entry,
-                date: format(
-                  addDays(
-                    currentWeek,
-                    ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].indexOf(
-                      entry.day
-                    )
-                  ),
-                  "yyyy-MM-dd"
-                ),
+              schedule: parsedData.map((entry) => {
+                const date = dateFor(entry.day);
                 // Sunday and any observed bank holiday are always OFF.
                 // Copying last week forward would otherwise roster people onto
                 // a day the office is shut.
-                category: nonWorking(entry.day, dateFor(entry.day))
-                  ? offValue
-                  : entry.category,
-                startTime: nonWorking(entry.day, dateFor(entry.day))
-                  ? "00:00"
-                  : entry.startTime,
-                endTime: nonWorking(entry.day, dateFor(entry.day))
-                  ? "00:00"
-                  : entry.endTime,
-              })),
+                if (nonWorking(entry.day, date)) {
+                  return {
+                    day: entry.day,
+                    date,
+                    category: offValue,
+                    startTime: "00:00",
+                    endTime: "00:00",
+                  };
+                }
+                // Leave belongs to the week it was booked for: last week's is
+                // not copied — the shift under it is — and this week's stays.
+                const shift =
+                  entry.category === ON_LEAVE
+                    ? putShiftBack({ ...entry, date }, everydayShift)
+                    : { ...entry, date };
+                return onLeave(schedule, date) && kindOf(shift.category) !== "off"
+                  ? markOnLeave(shift)
+                  : shift;
+              }),
             };
           }
           return schedule;
@@ -268,18 +286,17 @@ const WeekRotaTable = ({
               return existingDay;
             }
 
-            // Otherwise, create a new entry with default values
-            return {
+            // Otherwise, create a new entry with default values — as the
+            // shift under their leave, when they are off that day.
+            const filled = {
               ...existingDay,
               day,
-              date: format(
-                addDays(currentWeek, days.indexOf(day)),
-                "yyyy-MM-dd"
-              ),
+              date: dateFor(day),
               category: workValue,
               startTime: hoursFor(workValue, ["09:00", "18:00"])[0],
               endTime: hoursFor(workValue, ["09:00", "18:00"])[1],
             };
+            return onLeave(schedule, dateFor(day)) ? markOnLeave(filled) : filled;
           });
 
           return {
@@ -292,13 +309,21 @@ const WeekRotaTable = ({
   };
 
   const { mutate: handleSubmit, isPending } = useSubmitMutation({
-    mutationFn: async (payload) =>
-      await handleWeeklyRotaWithStatus(
+    mutationFn: async (payload) => {
+      const response = await handleWeeklyRotaWithStatus(
         payload?.data,
         format(currentWeek, "yyyy-MM-dd"),
         memoizedSchedules?.weekId,
-        payload?.reason
-      ),
+        payload?.reason,
+        memoizedSchedules?.version
+      );
+      if (response?.success) {
+        onSaved(response.version);
+        // The list and the "Add Weekly Rota" popup show the same weeks.
+        refreshRotas();
+      }
+      return response;
+    },
     invalidateKey: queryKey,
     onSuccessMessage: () =>
       memoizedSchedules?.weekId
@@ -463,6 +488,11 @@ const WeekRotaTable = ({
                     const isHoliday = daySchedule.category === "Holiday";
                     const isPendingLeaveDay =
                       schedule.pendingLeaveDates?.includes(date);
+                    // Approved, but the saved rota still has them working.
+                    const isUnmarkedLeaveDay = !isHoliday && onLeave(schedule, date);
+                    const halfDay = schedule.halfDayLeave?.find(
+                      (leave) => leave.date === date
+                    );
                     const isOff =
                       dayLabel === "Sunday" ||
                       kindOf(daySchedule.category) === "off";
@@ -486,6 +516,23 @@ const WeekRotaTable = ({
                             className="border-none text-yellow-600 w-max flex items-center gap-1 mb-1"
                           >
                             Pending Leave
+                          </Badge>
+                        )}
+                        {isUnmarkedLeaveDay && (
+                          <Badge
+                            variant="outline"
+                            className="border-none text-red-600 w-max flex items-center gap-1 mb-1"
+                          >
+                            On approved leave
+                          </Badge>
+                        )}
+                        {halfDay && (
+                          <Badge
+                            variant="outline"
+                            className="border-none text-orange-600 w-max flex items-center gap-1 mb-1"
+                          >
+                            Half day off (
+                            {halfDay.half === "Second Half" ? "afternoon" : "morning"})
                           </Badge>
                         )}
                         {isHoliday && (

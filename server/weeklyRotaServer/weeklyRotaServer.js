@@ -1,6 +1,15 @@
 "use server";
 
 import { stampRotaEntries } from "./rotaCategoryStore";
+import {
+  keepEveryone,
+  leaveBadges,
+  leaveForRotas,
+  ROTA_CHANGED_MESSAGE,
+  rotaRows,
+  rotaSaveMessage,
+  writeRotaVersion,
+} from "./rotaStore";
 import { connect } from "@/db/db";
 import WeeklyRotaModel from "@/models/weeklyRotaModel";
 import WeeklyRotaVersionModel from "@/models/weeklyRotaVersionModel";
@@ -8,58 +17,21 @@ import { addDays, isMonday, parseISO, startOfWeek } from "date-fns";
 import { getServerSideProps } from "../session/session";
 import OfficeEmployeeModel from "@/models/officeEmployeeModel";
 import { decrypt } from "@/lib/algo";
-import { createObjectId, isValidObjectId } from "@/lib/mongodb";
+import { createObjectId, isValidObjectId, withTransaction } from "@/lib/mongodb";
 import { withAudit, recordAudit } from "@/lib/audit";
 import { permissionRefusal } from "@/lib/actionAccess";
 
 /** The rota table on /admin/weeklyRota. */
 const OWNS_ROTA = ["/admin/weeklyRota"];
 
-// Future to need this function for the Approved and Rejected rota right now this feature is not implemented
-export async function handleWeeklyRota(data, weekStartDate, weekId) {
-  try {
-    const { props } = await getServerSideProps();
-    const role = props?.session?.user?.role;
-    const approvedStatus = role === "superAdmin" ? "Approve" : "Pending";
-    const validDate = isMonday(weekStartDate);
-    if (!validDate) return { success: false, message: "Date is not valid" };
-    if (weekId) {
-      const weekIdValidOrNot = await WeeklyRotaModel.findById(
-        { _id: weekId },
-        { approvedStatus: 1 }
-      );
-      if (
-        (role === "admin" && weekIdValidOrNot?.approvedStatus === "Pending") ||
-        !weekIdValidOrNot
-      )
-        return { success: false, message: "Status is Pending" };
-
-      const updateData = await WeeklyRotaModel.findByIdAndUpdate(
-        { _id: weekId },
-        {
-          attendanceData: data,
-          weekStartDate,
-          approvedStatus,
-        }
-      );
-      return { success: true, message: "Weekly Rota Updated" };
-    } else {
-      const response = await WeeklyRotaModel.create({
-        attendanceData: data,
-        weekStartDate,
-        approvedStatus,
-      });
-      return { success: true, message: "Weekly Rota Stored" };
-    }
-  } catch (error) {
-    console.log(error);
-    return { success: false, message: "Something Went Wrong" };
-  }
-}
-
 export const handleWeeklyRotaWithStatus = withAudit(
   "WeeklyRota.save",
-  async function (data, weekStartDate, weekId, reason) {
+  async function (data, weekStartDate, weekId, reason, baseVersion) {
+    // An addressable endpoint: without this any signed-in member of staff
+    // could rewrite the rota.
+    const denied = await permissionRefusal(OWNS_ROTA);
+    if (denied) return denied;
+
     try {
       const { props } = await getServerSideProps();
       const actor = props?.session?.user;
@@ -70,7 +42,7 @@ export const handleWeeklyRotaWithStatus = withAudit(
 
       const trimmedReason = typeof reason === "string" ? reason.trim() : "";
       // Each day carries its category's name and rule as they are today.
-      data = await stampRotaEntries(data);
+      data = await stampRotaEntries(rotaRows(data));
 
       if (weekId) {
         const existing = await WeeklyRotaModel.findById({ _id: weekId }).lean();
@@ -86,60 +58,32 @@ export const handleWeeklyRotaWithStatus = withAudit(
           };
         }
 
-        // Make sure the history has a baseline. Rotas created before versioning
-        // existed have no v1 snapshot, so capture the current (pre-edit) content
-        // as v1 before recording the new state — otherwise the prior content is
-        // lost the first time someone edits an old rota.
-        const existingVersionCount =
-          await WeeklyRotaVersionModel.countDocuments({ rotaId: weekId });
-        let nextVersion;
-        if (existingVersionCount === 0) {
-          await WeeklyRotaVersionModel.create({
-            rotaId: weekId,
-            weekStartDate: existing.weekStartDate,
-            version: 1,
-            changeType: "created",
-            attendanceData: existing.attendanceData,
-            approvedStatus: existing.approvedStatus,
-            approvedCount: existing.approvedCount,
-            changedById: existing.approvedBy,
-            reason: "Initial snapshot (captured at first edit after versioning)",
-          });
-          nextVersion = 2;
-        } else {
-          nextVersion = existingVersionCount + 1;
+        // The version this screen was showing. A save replaces the whole week,
+        // so one made from an older copy would quietly undo whatever was
+        // changed in between — a one-click leave update above all.
+        if (
+          Number.isInteger(baseVersion) &&
+          baseVersion !== (existing.version || 1)
+        ) {
+          return { success: false, message: ROTA_CHANGED_MESSAGE };
         }
 
-        const approvedCount = (existing.approvedCount || 0) + 1;
-        await WeeklyRotaModel.findByIdAndUpdate(
-          { _id: weekId },
-          {
+        data = keepEveryone(existing.attendanceData, data);
+        const saved = await withTransaction(async (session) => ({
+          success: true,
+          ...(await writeRotaVersion({
+            existing,
             attendanceData: data,
             weekStartDate,
-            approvedStatus,
-            approvedBy,
-            approvedCount,
-            approvedDate: new Date(),
-            version: nextVersion,
-          }
-        );
-
-        const summary = summarizeRotaChange(existing.attendanceData, data);
-        await WeeklyRotaVersionModel.create({
-          rotaId: weekId,
-          weekStartDate: new Date(weekStartDate),
-          version: nextVersion,
-          changeType: "updated",
-          attendanceData: data,
-          approvedStatus,
-          approvedCount,
-          changedById: approvedBy,
-          changedByName: actor?.name,
-          changedByEmail: actor?.email,
-          changedByRole: actor?.role,
-          reason: trimmedReason,
-          summary,
-        });
+            actor,
+            reason: trimmedReason,
+            session,
+          })),
+        }));
+        if (!saved.success) {
+          return { success: false, message: rotaSaveMessage(saved.message) };
+        }
+        const { version: nextVersion, summary } = saved;
 
         recordAudit({
           entityId: weekId,
@@ -157,7 +101,11 @@ export const handleWeeklyRotaWithStatus = withAudit(
           description: `Weekly rota for week of ${weekStartDate} edited → v${nextVersion}. ${summary}. Reason: ${trimmedReason}`,
         });
 
-        return { success: true, message: "Weekly Rota Updated" };
+        return {
+          success: true,
+          message: "Weekly Rota Updated",
+          version: nextVersion,
+        };
       } else {
         // we have to check if the week already exists
         const weekExist = await WeeklyRotaModel.findOne({ weekStartDate });
@@ -212,29 +160,6 @@ export const handleWeeklyRotaWithStatus = withAudit(
   },
   { module: "WeeklyRota" }
 );
-
-// Lightweight per-employee comparison so the version/audit trail can state how
-// many employees' schedules actually changed in an edit.
-function summarizeRotaChange(before, after) {
-  try {
-    const beforeArr = Array.isArray(before) ? before : [];
-    const afterArr = Array.isArray(after) ? after : [];
-    const keyOf = (e) => String(e?.employeeId || e?.employeeName || "");
-    const beforeMap = new Map(
-      beforeArr.map((e) => [keyOf(e), JSON.stringify(e?.schedule ?? null)])
-    );
-    let changed = 0;
-    for (const e of afterArr) {
-      const prev = beforeMap.get(keyOf(e));
-      if (prev === undefined || prev !== JSON.stringify(e?.schedule ?? null)) {
-        changed += 1;
-      }
-    }
-    return `${changed} of ${afterArr.length} employees changed`;
-  } catch {
-    return "schedule updated";
-  }
-}
 
 /*
  Step:1 Check the role SuperAdmin or not
@@ -310,6 +235,9 @@ export async function getWeeklyRotaForSuperAdmin(filterData) {
       WeeklyRotaModel.countDocuments(query), // Count documents
       WeeklyRotaModel.aggregate(pipeline), // Run aggregation
     ]);
+    // Leave as it stands now, beside the rota as it was saved: approved after
+    // the rota was submitted, it was not shown on this list at all.
+    const leave = await leaveForRotas(weekRota);
     // we have check the if result.employeeName is not empty if empty we have to fetch from officeEmployee
     const resultNew = await Promise.all(
       weekRota?.map(async (item) => {
@@ -320,6 +248,10 @@ export async function getWeeklyRotaForSuperAdmin(filterData) {
         });
         return {
           ...item,
+          attendanceData: (item.attendanceData || []).map((row) => ({
+            ...row,
+            ...leaveBadges(leave.get(String(row.employeeId))),
+          })),
           result: {
             employeeId: employeeName?._id,
             employeeName: employeeName?.name,
@@ -338,36 +270,6 @@ export async function getWeeklyRotaForSuperAdmin(filterData) {
     return {
       success: false,
       message: "An error occurred while fetching data.",
-    };
-  }
-}
-
-// Future to need this function handle Status for weekly rota right now this feature is not implemented
-export async function handleWeekApproveStatus(data) {
-  try {
-    const { props } = await getServerSideProps();
-    const approvedBy = props?.session?.user?._id;
-
-    const dbData = {
-      ...data,
-      approvedBy,
-      approvedDate: new Date(),
-    };
-    const newData = await WeeklyRotaModel.findByIdAndUpdate(
-      {
-        _id: data?.weekId,
-      },
-      dbData
-    );
-    return {
-      success: true,
-      message: "Week rota approved successfully",
-    };
-  } catch (error) {
-    console.log("Error While on handleWeekRotaStatus", error);
-    return {
-      success: false,
-      message: "Error While on handleWeekRotaStatus",
     };
   }
 }
@@ -439,6 +341,10 @@ export async function getWeeklyRotaByWeekStartDate(params) {
 
 // for autofill the we need last week rota so they don't need to fill again and again
 export async function getLastWeekRotaForEmployee(params) {
+  // Anybody's rota by employee id, so it belongs to whoever fills rotas in.
+  const denied = await permissionRefusal(OWNS_ROTA);
+  if (denied) return denied;
+
   try {
     if (!params || !params.employeeId) {
       return { success: false, message: "Employee ID is required" };

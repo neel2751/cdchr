@@ -692,12 +692,12 @@ export function splitLeaveDatesByYear(dates, startMonth) {
   return map;
 }
 
-export async function validateOverlappingLeave(employeeId, leaveDates) {
+export async function validateOverlappingLeave(employeeId, leaveDates, session) {
   const overlapping = await LeaveRequestModel.findOne({
     employeeId,
     leaveStatus: { $in: ["Pending", "Approved"] },
     leaveDates: { $in: leaveDates },
-  });
+  }).session(session || null);
 
   if (overlapping) {
     return {
@@ -712,14 +712,15 @@ export async function validateOverlappingLeave(employeeId, leaveDates) {
 export async function validateOverlappingHalfDayLeave(
   employeeId,
   leaveDates,
-  halfDayType
+  halfDayType,
+  session
 ) {
   const overlapping = await LeaveRequestModel.find({
     employeeId,
     leaveStatus: { $in: ["Pending", "Approved"] },
     leaveDates: { $in: leaveDates },
     isDeleted: false,
-  });
+  }).session(session || null);
 
   for (const leave of overlapping) {
     if (!leave.isHalfDay) {

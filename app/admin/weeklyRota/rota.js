@@ -30,6 +30,7 @@ import { PaginationWithLinks } from "@/components/pagination/pagination";
 import { AddWeeklyRota } from "./addRota";
 import { Button } from "@/components/ui/button";
 import { describeEntry } from "@/lib/rotaCategories";
+import { RotaLeaveNotice } from "@/components/rotaLeave/rotaLeaveNotice";
 
 const Rota = ({ searchParams }) => {
   const currentPage = parseInt(searchParams?.page || "1");
@@ -49,14 +50,21 @@ const Rota = ({ searchParams }) => {
 
   //   const memoizedSchedules = useMemo(() => newData, [newData]);
   const [schedules, setSchedules] = useState([]);
+  // The version the open week was copied from. Not the list's own, which moves
+  // on when the list refreshes and would pass an old copy off as a current one.
+  const [openVersion, setOpenVersion] = useState();
+  const closeWeek = () => {
+    setIsOpen();
+    setSchedules([]);
+  };
   const handleOpen = (data) => {
     const isEqual = isObjectEqual(data?.attendanceData, schedules);
     if (isEqual) {
-      setIsOpen();
-      setSchedules([]);
+      closeWeek();
     } else {
       setIsOpen(data?.weekStartDate);
       setSchedules(data?.attendanceData);
+      setOpenVersion(data?.version || 1);
     }
   };
 
@@ -138,6 +146,8 @@ const Rota = ({ searchParams }) => {
           </div>
         ) : (
           <CardContent>
+            {/* An open week is a copy, so it is closed once these are made. */}
+            <RotaLeaveNotice onUpdated={closeWeek} />
             {newData &&
               newData?.map((item) => (
                 <Collapsible
@@ -223,7 +233,9 @@ const Rota = ({ searchParams }) => {
                           queryKey={queryKey}
                           memoizedSchedules={{
                             weekId: item._id,
+                            version: openVersion,
                           }}
+                          onSaved={setOpenVersion}
                         />
                       )}
                     </CardContent>

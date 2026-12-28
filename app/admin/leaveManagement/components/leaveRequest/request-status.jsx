@@ -7,20 +7,29 @@ import {
 } from "@/components/ui/popover";
 import { useSubmitMutation } from "@/hooks/use-mutate";
 import { handleEmployeeLeaveStatus } from "@/server/leaveServer/getLeaveServer";
+import { useCheckRotaForLeave } from "@/components/rotaLeave/rotaLeavePrompt";
 import { CircleCheckIcon, CircleXIcon } from "lucide-react";
 import React from "react";
 
 export default function LeaveRequestStatus({
   invalidateKey,
   leaveId,
+  // The request itself, for the rota check once it is approved.
+  request,
   allowAccept,
   allowReject,
 }) {
   const [open, setOpen] = React.useState(false);
+  const checkRota = useCheckRotaForLeave();
   const { mutate: handleSubmit } = useSubmitMutation({
     invalidateKey,
-    mutationFn: async (data) =>
-      handleEmployeeLeaveStatus({ leaveId: leaveId, ...data }),
+    mutationFn: async (data) => {
+      const response = await handleEmployeeLeaveStatus({ leaveId: leaveId, ...data });
+      if (response?.success && data?.leaveStatus === "Approved") {
+        checkRota({ employeeId: request?.employeeId, dates: request?.leaveDates });
+      }
+      return response;
+    },
     onSuccessMessage: (message) => message,
     onClose: () => setOpen(false),
   });

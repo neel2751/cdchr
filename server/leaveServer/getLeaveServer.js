@@ -24,6 +24,9 @@ import { permissionRefusal } from "@/lib/actionAccess";
 /** The holiday planner, on Leave Management's settings. */
 const OWNS_PLANNER = ["/admin/leaveManagement"];
 
+/** Approving and rejecting requests, on Leave Management. */
+const LEAVE_MANAGERS = ["/admin/leaveManagement"];
+
 export async function getLeaveRequestData(leaveYear) {
   try {
     const { props } = await getServerSideProps();
@@ -227,13 +230,18 @@ export async function getLeaveRequestDataAdmin(filterData) {
       {
         $lookup: approveLookup,
       },
+      // Only for somebody who can see everyone's leave. An overlap names a
+      // colleague, their dates and the type of leave — sick leave included —
+      // and this used to be sent to every employee reading their own list,
+      // with only the screen leaving it out.
+      //
       // Overlaps are matched on the actual booked days, not on the
       // start/end envelope. Leave is stored as a list of scattered dates
       // (`leaveDates`), so two requests can share an envelope without sharing a
       // single day — and a request with gaps used to report days it never
       // booked. Comparing the UTC calendar day of each date keeps this in step
       // with the holiday planner, which keys the same dates the same way.
-      {
+      ...(!canSeeEveryone ? [] : [{
         $lookup: {
           from: "leaverequests", // Self-join on the same collection
           let: {
@@ -309,7 +317,7 @@ export async function getLeaveRequestDataAdmin(filterData) {
           ],
           as: "overlappingRequests",
         },
-      },
+      }]),
       {
         $replaceRoot: {
           newRoot: {
@@ -375,11 +383,19 @@ export async function getLeaveRequestDataAdmin(filterData) {
 export const handleEmployeeLeaveStatus = withAudit(
   "Leave.status",
   async (data) => {
+    // An addressable endpoint: without this any signed-in member of staff
+    // could approve their own leave.
+    const denied = await permissionRefusal(LEAVE_MANAGERS);
+    if (denied) return denied;
+
     try {
       const { props } = await getServerSideProps();
       const { _id: approvedBy } = props?.session?.user;
       const approvedDate = new Date();
       const before = await LeaveRequestModel.findById(data?.leaveId).lean();
+      if (!before || before.isDeleted) {
+        return { success: false, message: "Leave request not found" };
+      }
       if (data?.leaveStatus === "Approved") {
         // Only the three fields an approval actually changes.
         //
@@ -391,8 +407,13 @@ export const handleEmployeeLeaveStatus = withAudit(
         // approved, so rewriting leaveDays here moved the record out of step
         // with the balance it had already taken, in the one call that looks
         // like it only flips a flag.
+        //
+        // Only while it is still Pending, and checked in the update itself.
+        // A cancelled, rejected or rolled-back request has already had its
+        // days returned, so approving one from a screen opened earlier would
+        // give the leave without taking it off the balance.
         const updatedLeave = await LeaveRequestModel.updateOne(
-          { _id: data.leaveId },
+          { _id: data.leaveId, leaveStatus: "Pending" },
           {
             $set: {
               leaveStatus: "Approved",
@@ -402,6 +423,12 @@ export const handleEmployeeLeaveStatus = withAudit(
             },
           }
         );
+        if (!updatedLeave.matchedCount) {
+          const now = await LeaveRequestModel.findById(data.leaveId)
+            .select("leaveStatus")
+            .lean();
+          return { success: false, message: alreadySettled(now?.leaveStatus) };
+        }
         recordAudit({
           entityId: data?.leaveId,
           before,
@@ -409,8 +436,20 @@ export const handleEmployeeLeaveStatus = withAudit(
           description: `Approved leave request ${data?.leaveId}`,
         });
         return { success: true, message: "Leave status updated successfully" };
-      } else {
-        await rejectLeaveRequest(data?.leaveId, approvedBy, data?.adminComment);
+      } else if (data?.leaveStatus === "Rejected") {
+        // withTransaction reports a failure rather than throwing it. Unread,
+        // a reject that changed nothing told the admin it had worked.
+        const rejected = await rejectLeaveRequest(
+          data?.leaveId,
+          approvedBy,
+          data?.adminComment
+        );
+        if (!rejected?.success) {
+          return {
+            success: false,
+            message: rejected?.message || "The leave could not be rejected",
+          };
+        }
         recordAudit({
           entityId: data?.leaveId,
           before,
@@ -419,6 +458,7 @@ export const handleEmployeeLeaveStatus = withAudit(
         });
         return { success: true, message: "Leave Rejected Successfully..." };
       }
+      return { success: false, message: "Choose approve or reject" };
     } catch (error) {
       console.log("Error updating leave request status", error);
       return { success: false, message: "Error updating leave request status" };
@@ -427,19 +467,23 @@ export const handleEmployeeLeaveStatus = withAudit(
   { module: "Leave" },
 );
 
+/** Why a request that is no longer Pending cannot be approved or rejected. */
+function alreadySettled(status) {
+  return status
+    ? `This request is already ${status.toLowerCase()}. Refresh the list to see its current status.`
+    : "Leave request not found";
+}
+
 async function rejectLeaveRequest(requestId, adminId, adminComment = "") {
   return await withTransaction(async (session) => {
     const leaveRequest = await LeaveRequestModel.findById(requestId).session(
       session
     );
     if (!leaveRequest) throw new Error("Leave request not found");
-    if (
-      leaveRequest?.leaveStatus === "Approved" ||
-      leaveRequest?.leaveStatus === "Rejected"
-    )
-      throw new Error(
-        `This request is already ${leaveRequest.leaveStatus.toLowerCase()}, so it cannot be rejected again.`
-      );
+    // Pending only: every other status has either had its days returned, and
+    // rejecting would return them twice, or is an approval to roll back.
+    if (leaveRequest.leaveStatus !== "Pending")
+      throw new Error(alreadySettled(leaveRequest.leaveStatus));
     const { employeeId, leaveYear, leaveType } = leaveRequest;
     const { commonLeave, leaveData } = await validateLeaveData({
       employeeId,

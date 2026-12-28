@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/tooltip";
 import { useSubmitMutation } from "@/hooks/use-mutate";
 import { rollbackLeaveRequest } from "@/server/leaveServer/getLeaveServer";
+import { useCheckRotaForLeave } from "@/components/rotaLeave/rotaLeavePrompt";
 import { Undo2Icon } from "lucide-react";
 import { format } from "date-fns";
 
@@ -45,10 +46,16 @@ const rollbackFields = [
  */
 export function LeaveRollbackDialog({ item, invalidateKey, trigger }) {
   const [open, setOpen] = React.useState(false);
+  const checkRota = useCheckRotaForLeave();
 
   const { mutate: rollback, isPending } = useSubmitMutation({
-    mutationFn: async ({ reason }) =>
-      rollbackLeaveRequest({ leaveId: item?._id, reason }),
+    mutationFn: async ({ reason }) => {
+      const response = await rollbackLeaveRequest({ leaveId: item?._id, reason });
+      if (response?.success) {
+        checkRota({ employeeId: item?.employeeId, dates: item?.leaveDates });
+      }
+      return response;
+    },
     invalidateKey,
     onSuccessMessage: (message) => message || "Leave rolled back",
     onClose: () => setOpen(false),
@@ -56,24 +63,30 @@ export function LeaveRollbackDialog({ item, invalidateKey, trigger }) {
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        {trigger || (
-          <Tooltip>
-            <TooltipTrigger asChild>
+      {/* The dialog's trigger goes inside the tooltip's, next to the button.
+          Around the whole Tooltip its click landed on a component that has no
+          element of its own, and the button did nothing. */}
+      {trigger ? (
+        <DialogTrigger asChild>{trigger}</DialogTrigger>
+      ) : (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <DialogTrigger asChild>
               <Button
                 size="icon"
                 variant="outline"
+                aria-label="Roll back this approved leave"
                 className="hover:bg-orange-100 hover:border-orange-600"
               >
                 <Undo2Icon className="text-orange-600" />
               </Button>
-            </TooltipTrigger>
-            <TooltipContent>
-              <p>Roll back this approved leave</p>
-            </TooltipContent>
-          </Tooltip>
-        )}
-      </DialogTrigger>
+            </DialogTrigger>
+          </TooltipTrigger>
+          <TooltipContent>
+            <p>Roll back this approved leave</p>
+          </TooltipContent>
+        </Tooltip>
+      )}
       <DialogContent className="max-w-lg">
         <DialogHeader>
           <DialogTitle>Roll back approved leave</DialogTitle>

@@ -21,12 +21,14 @@ import { AddEmploeeLeave } from "../addEmployeeLeave/addEmplyoeeLeave";
 import { sickNoteField, useSickNoteUpload } from "./sick-note-field";
 import { dayLengthField } from "./day-length-field";
 import { dayLengthOf, daysCharged } from "@/lib/leaveDayLength";
+import { useCheckRotaForLeave } from "@/components/rotaLeave/rotaLeavePrompt";
 
 // A new request starts as full days; the radio needs a value to show.
 const NEW_REQUEST = { dayLength: "full" };
 
 export default function LeaveContainer() {
   const { isClosedDay } = useBankHolidayRule();
+  const checkRota = useCheckRotaForLeave();
   const [showDialog, setShowDialog] = useState(false);
   const [isEdit, setIsEdit] = useState(false);
   const [initialValues, setInitialValues] = useState(null);
@@ -39,8 +41,17 @@ export default function LeaveContainer() {
   };
 
   const { mutate: submitLeaveRequest } = useSubmitMutation({
-    mutationFn: async (data) =>
-      storeEmployeeLeaveData(data, initialValues?._id),
+    mutationFn: async (data) => {
+      const response = await storeEmployeeLeaveData(data, initialValues?._id);
+      // Editing somebody else's request approves it on its new dates.
+      if (response?.success && initialValues?._id) {
+        checkRota({
+          employeeId: initialValues.employeeId,
+          dates: [...(initialValues.leaveDates || []), ...(data.leaveDates || [])],
+        });
+      }
+      return response;
+    },
     // The key LeaveRequestTableNew below actually queries. "leave-requests"
     // matched nothing and only appeared to work while every mutation refetched
     // the whole cache.

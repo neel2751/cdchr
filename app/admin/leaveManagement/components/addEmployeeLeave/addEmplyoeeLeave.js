@@ -23,8 +23,10 @@ import {
   useSickNoteUpload,
 } from "../leaveRequest/sick-note-field";
 import { dayLengthField } from "../leaveRequest/day-length-field";
+import { useCheckRotaForLeave } from "@/components/rotaLeave/rotaLeavePrompt";
 
 export const AddEmploeeLeave = () => {
+  const checkRota = useCheckRotaForLeave();
   const { isClosedDay } = useBankHolidayRule();
   const [showDialog, setShowDialog] = useState(false);
 
@@ -167,7 +169,14 @@ export const AddEmploeeLeave = () => {
   ];
 
   const { mutate: submitLeaveRequest } = useSubmitMutation({
-    mutationFn: async (data) => await adminEmployeeLeaveRequest(data),
+    // Approved as it is entered, so it never passes the approve button.
+    mutationFn: async (data) => {
+      const response = await adminEmployeeLeaveRequest(data);
+      if (response?.success) {
+        checkRota({ employeeId: data.employeeId, dates: data.leaveDates });
+      }
+      return response;
+    },
     // Rendered inside LeaveContainer, above the same request table.
     // "admin-leave-requests" is not a key anything queries.
     invalidateKey: ["employee-leave-request"],

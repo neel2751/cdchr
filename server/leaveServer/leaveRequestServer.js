@@ -8,6 +8,7 @@ import { differenceInDays, weeksToDays } from "date-fns";
 import {
   createObjectId,
   isValidObjectId,
+  isWriteConflict,
   withTransaction,
 } from "@/lib/mongodb";
 import { permissionRefusal } from "@/lib/actionAccess";
@@ -147,6 +148,80 @@ async function requestOwner(requestId) {
 }
 
 /**
+ * Book new leave — the clash check, the balance and the request — as one
+ * transaction.
+ *
+ * The engine below always said its writes were atomic, but only an edit gave it
+ * a session. A new booking took the days off the balance first and stored the
+ * request after, so a failure between the two lost the days with no request to
+ * show for them.
+ *
+ * The clash check is inside too: the same booking sent twice at once has the
+ * second one refused rather than charged.
+ */
+async function bookNewLeave({ data, asked, employeeId, adminId }) {
+  const leaveDates = data.leaveDates || [];
+  const result = await withTransaction(async (session) => {
+    const overlapCheck = asked.isHalfDay
+      ? // The other half of a day already booked is fine; the same half, or a
+        // full day, is not.
+        await validateOverlappingHalfDayLeave(
+          employeeId,
+          leaveDates,
+          asked.halfDayType,
+          session
+        )
+      : await validateOverlappingLeave(employeeId, leaveDates, session);
+    // Thrown so nothing is committed; withTransaction hands the message back.
+    if (!overlapCheck.success) throw new Error(overlapCheck.message);
+
+    const booked = asked.isHalfDay
+      ? await addHalfDayLeave({
+          data: {
+            ...data,
+            leaveType: asked.leaveType,
+            halfDayType: asked.halfDayType,
+          },
+          employeeId,
+          adminId,
+          session,
+        })
+      : await addLeaveRequest({
+          data: { ...data, leaveType: asked.leaveType },
+          employeeId,
+          adminId,
+          session,
+        });
+    if (!booked.success) throw new Error(booked.message);
+    return booked;
+  });
+
+  // Two bookings touching one balance at the same moment: MongoDB refuses the
+  // second in its own words.
+  if (!result.success && isWriteConflict(result.message)) {
+    return {
+      success: false,
+      message:
+        "This employee's leave was being changed at the same moment. Please try again.",
+    };
+  }
+  return result;
+}
+
+/**
+ * The sentence for days the balance could not cover, or undefined.
+ *
+ * They are booked as unpaid leave, which is right, but the answer used to be
+ * "Leave added successfully" whatever happened — so somebody's pay changed and
+ * neither they nor the admin was told.
+ */
+function unpaidWarning({ leaveType, unpaidDays, totalDays }) {
+  if (!unpaidDays || leaveType === "Unpaid Leave") return undefined;
+  const days = `${unpaidDays} of the ${totalDays} day${totalDays === 1 ? "" : "s"}`;
+  return `${days} booked as unpaid leave, because there was not enough ${leaveType} left.`;
+}
+
+/**
  * An employee's own leave request: a new one for whoever is signed in, or an
  * edit of one — their own, or anybody's for somebody who runs leave.
  */
@@ -187,32 +262,7 @@ export async function storeEmployeeLeaveData(data, requestId) {
       return response;
     }
 
-    if (asked.isHalfDay) {
-      // The other half of a day already booked is fine; the same half, or a
-      // full day, is not.
-      const overlapCheck = await validateOverlappingHalfDayLeave(
-        employeeId,
-        data.leaveDates,
-        asked.halfDayType
-      );
-      if (!overlapCheck.success) return overlapCheck;
-
-      return await addHalfDayLeave({
-        data: { ...data, leaveType: asked.leaveType, halfDayType: asked.halfDayType },
-        employeeId,
-      });
-    }
-
-    const overlapCheck = await validateOverlappingLeave(
-      employeeId,
-      data.leaveDates
-    );
-    if (!overlapCheck.success) return overlapCheck;
-
-    return await addLeaveRequest({
-      data: { ...data, leaveType: asked.leaveType },
-      employeeId,
-    });
+    return await bookNewLeave({ data, asked, employeeId });
   } catch (error) {
     console.log(" Error fetching employee leave data", error);
     return { success: false, message: "Error fetching employee leave data" };
@@ -264,29 +314,7 @@ export async function adminEmployeeLeaveRequest(data) {
         message: "Leave Not Found Use the entitlement Tab",
       };
 
-    if (asked.isHalfDay) {
-      const overlapCheck = await validateOverlappingHalfDayLeave(
-        employeeId,
-        leaveDates,
-        asked.halfDayType
-      );
-      if (!overlapCheck.success) return overlapCheck;
-
-      return await addHalfDayLeave({
-        data: { ...data, leaveType: asked.leaveType, halfDayType: asked.halfDayType },
-        employeeId,
-        adminId,
-      });
-    }
-
-    const overlapCheck = await validateOverlappingLeave(employeeId, leaveDates);
-    if (!overlapCheck.success) return overlapCheck;
-
-    return await addLeaveRequest({
-      data: { ...data, leaveType: asked.leaveType },
-      employeeId,
-      adminId,
-    });
+    return await bookNewLeave({ data, asked, employeeId, adminId });
   } catch (error) {
     console.log(error);
     return { success: false, message: "Could not add the leave" };
@@ -317,7 +345,7 @@ async function addLeaveRequest({
   data,
   employeeId,
   adminId,
-  session, // 🔥 REQUIRED for edit flow
+  session, // Always given: bookNewLeave or editLeaveRequestAdvanced
 }) {
   await connect();
 
@@ -552,6 +580,13 @@ async function addLeaveRequest({
     message: exclusionNote
       ? `Leave added successfully. ${exclusionNote}`
       : "Leave added successfully.",
+    warning: unpaidWarning({
+      leaveType,
+      unpaidDays: finalDeductions
+        .filter((item) => item.leaveType === "Unpaid Leave")
+        .reduce((total, item) => total + item.days, 0),
+      totalDays: chargeableDates.length,
+    }),
   };
 }
 
@@ -570,7 +605,7 @@ async function addHalfDayLeave({
   data,
   employeeId,
   adminId,
-  session, // 🔥 REQUIRED (from edit or normal flow)
+  session, // Always given: bookNewLeave or editLeaveRequestAdvanced
 }) {
   await connect();
 
@@ -731,6 +766,11 @@ async function addHalfDayLeave({
     message: exclusionNote
       ? `Half-day leave added successfully. ${exclusionNote}`
       : "Half-day leave added successfully.",
+    warning: unpaidWarning({
+      leaveType,
+      unpaidDays: finalDeductions.filter((item) => !item.isPaid).length * 0.5,
+      totalDays: finalDeductions.length * 0.5,
+    }),
   };
 }
 
@@ -869,6 +909,7 @@ async function editLeaveRequestAdvanced({
     return {
       success: true,
       message: "Leave edited successfully",
+      warning: result.warning,
     };
   });
 }

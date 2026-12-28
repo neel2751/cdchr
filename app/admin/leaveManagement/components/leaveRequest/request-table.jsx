@@ -395,6 +395,7 @@ const DetailsRow = ({ item, queryKey, onEdit, isSuperAdmin }) => {
               // Today or future — allow approve & reject
               <LeaveRequestStatus
                 leaveId={item._id}
+                request={item}
                 invalidateKey={queryKey}
                 allowAccept={true}
                 allowReject={true}
@@ -513,12 +514,14 @@ const DetailsRow = ({ item, queryKey, onEdit, isSuperAdmin }) => {
                                     <LeaveRequestStatus
                                       invalidateKey={queryKey}
                                       leaveId={lh?._id}
+                                      request={lh}
                                       allowAccept={true}
                                       allowReject={true}
                                     />
                                   ) : isToday(new Date(lh.leaveStartDate)) ? (
                                     <LeaveRequestStatus
                                       leaveId={lh?._id}
+                                      request={lh}
                                       invalidateKey={queryKey}
                                       allowAccept={false}
                                       allowReject={true}
@@ -526,6 +529,7 @@ const DetailsRow = ({ item, queryKey, onEdit, isSuperAdmin }) => {
                                   ) : (
                                     <LeaveRequestStatus
                                       leaveId={lh?._id}
+                                      request={lh}
                                       invalidateKey={queryKey}
                                       allowAccept={true}
                                       allowReject={true}

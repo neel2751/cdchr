@@ -4,13 +4,24 @@ import OfficeEmployeeModel from "@/models/officeEmployeeModel";
 import WeeklyRotaModel from "@/models/weeklyRotaModel";
 import { getServerSideProps } from "../session/session";
 import { addDays } from "date-fns";
-import LeaveRequestModel from "@/models/leaveRequestModel";
 import { getSelectOfficeEmployee } from "../selectServer/selectServer";
 import { createObjectId } from "@/lib/mongodb";
 import { getUKTime } from "@/utils/time";
 import { currentlyEmployedMatch } from "@/lib/employeeStatus";
+import { permissionRefusal } from "@/lib/actionAccess";
+import { markOnLeave } from "@/lib/rotaLeave";
+import { leaveBadges, leaveBetween, rotaRows } from "../weeklyRotaServer/rotaStore";
+
+/**
+ * The rota table on /admin/weeklyRota. Everything here lists the whole
+ * company's staff, rota or leave, and each export is an addressable endpoint.
+ */
+const OWNS_ROTA = ["/admin/weeklyRota"];
 
 export async function getAllOfficeEmployee() {
+  const denied = await permissionRefusal(OWNS_ROTA);
+  if (denied) return denied;
+
   try {
     // Was `$lte: new Date()` on both dates, which selected the people whose
     // visa or employment had *already ended* — the exact opposite of the
@@ -26,6 +37,9 @@ export async function getAllOfficeEmployee() {
 }
 
 export async function getOfficeEmployeeAttendance(weekStartDate) {
+  const denied = await permissionRefusal(OWNS_ROTA);
+  if (denied) return denied;
+
   const { date } = weekStartDate;
   // await new Promise((resolve) => setTimeout(resolve, 2000));
 
@@ -253,6 +267,9 @@ export async function getOfficeEmployeeAttendance(weekStartDate) {
 // }
 
 export async function getOfficeEmployeeAttendanceWithLeave(weekStartDate) {
+  const denied = await permissionRefusal(OWNS_ROTA);
+  if (denied) return denied;
+
   const { date } = weekStartDate;
 
   try {
@@ -279,35 +296,8 @@ export async function getOfficeEmployeeAttendanceWithLeave(weekStartDate) {
       isShowenInWeeklyTimesheet: true,
     });
 
-    // 🔹 Fetch Approved + Pending leave requests in this week
-    const leaveRequests = await LeaveRequestModel.find({
-      leaveStatus: { $in: ["Approved", "Pending"] },
-      leaveStartDate: { $lte: weekEnd },
-      leaveEndDate: { $gte: weekStart },
-    }).lean();
-
-    // 🗺️ Map leaves by employeeId
-    const leaveMap = new Map();
-    leaveRequests.forEach((leave) => {
-      if (!leave.leaveDates || leave.leaveDates.length === 0) return;
-
-      if (!leaveMap.has(leave.employeeId.toString())) {
-        leaveMap.set(leave.employeeId.toString(), []);
-      }
-
-      leave.leaveDates.forEach((d) => {
-        const leaveDay = new Date(d).toISOString().split("T")[0];
-        if (
-          leaveDay >= weekStart.toISOString().split("T")[0] &&
-          leaveDay <= weekEnd.toISOString().split("T")[0]
-        ) {
-          leaveMap.get(leave.employeeId.toString()).push({
-            date: leaveDay,
-            status: leave.leaveStatus, // only used for frontend warning
-          });
-        }
-      });
-    });
+    // 🔹 Approved + Pending leave in this week
+    const leaveMap = await leaveBetween(weekStart, weekEnd);
 
     // 🗺️ Existing rota data
     const existingAttendanceMap = new Map();
@@ -319,13 +309,7 @@ export async function getOfficeEmployeeAttendanceWithLeave(weekStartDate) {
     const attendanceData = allEmployees.map((employee) => {
       const idStr = employee._id.toString();
 
-      const leaveDays = leaveMap.get(idStr) || [];
-      const pendingLeaveDates = leaveDays
-        .filter((l) => l.status === "Pending")
-        .map((l) => l.date); // frontend can use this to show warning badge
-      const approvedLeaveDates = leaveDays
-        .filter((l) => l.status === "Approved")
-        .map((l) => l.date);
+      const badges = leaveBadges(leaveMap.get(idStr));
 
       if (existingAttendanceMap.has(idStr)) {
         // Keep the saved schedule exactly as it was approved, but hand the
@@ -337,8 +321,7 @@ export async function getOfficeEmployeeAttendanceWithLeave(weekStartDate) {
         // was what made a later booking invisible on the week.
         return {
           ...existingAttendanceMap.get(idStr),
-          pendingLeaveDates,
-          approvedLeaveDates,
+          ...badges,
         };
       }
 
@@ -357,14 +340,15 @@ export async function getOfficeEmployeeAttendanceWithLeave(weekStartDate) {
           };
         }
 
-        // Keep normal categories as-is, do NOT mark pending here
+        // Pending leave is only a badge, and so is a half day: that person is
+        // still working the other half.
+        if (badges.approvedLeaveDates.includes(formattedDate)) {
+          return markOnLeave({ date: formattedDate, day: dayName });
+        }
         return {
           date: formattedDate,
           day: dayName,
-          // if on approved leave, mark as Holiday
-          category: approvedLeaveDates.includes(formattedDate)
-            ? "Holiday"
-            : "OFFICE",
+          category: "OFFICE",
           startTime: "09:00",
           endTime: "18:00",
         };
@@ -374,10 +358,21 @@ export async function getOfficeEmployeeAttendanceWithLeave(weekStartDate) {
         employeeId: employee._id,
         employeeName: employee.name,
         schedule,
-        pendingLeaveDates, // frontend can show a small warning badge
-        approvedLeaveDates, // to quickly check if a date is on approved leave
+        ...badges,
       };
     });
+
+    // Anybody on the saved rota who is no longer listed above — they have
+    // left, or been hidden from the timesheet. Still part of that week.
+    const listed = new Set(allEmployees.map((employee) => String(employee._id)));
+    rotaRows(existingRota?.attendanceData)
+      .filter((row) => !listed.has(String(row.employeeId)))
+      .forEach((row) =>
+        attendanceData.push({
+          ...row,
+          ...leaveBadges(leaveMap.get(String(row.employeeId))),
+        })
+      );
 
     // 🔹 ApprovedBy info
     const approvedById = existingRota?.approvedBy
@@ -389,6 +384,8 @@ export async function getOfficeEmployeeAttendanceWithLeave(weekStartDate) {
     const withIdData = {
       attendanceData,
       weekId: existingRota?._id || null,
+      // Sent back with a save, so an older copy cannot overwrite a newer one.
+      version: existingRota ? existingRota.version || 1 : null,
       approvedStatus: existingRota?.approvedStatus || null,
       approvedDate: existingRota?.approvedDate || null,
       approvedBy:
