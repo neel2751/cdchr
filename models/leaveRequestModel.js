@@ -18,7 +18,7 @@ const leaveRequestSchema = new mongoose.Schema(
     },
     leaveSubmitDate: {
       type: Date,
-      default: new Date(),
+      default: Date.now,
       required: true,
     },
     leaveStatus: {

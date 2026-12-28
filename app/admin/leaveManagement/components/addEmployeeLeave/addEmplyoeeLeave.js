@@ -177,9 +177,8 @@ export const AddEmploeeLeave = () => {
       }
       return response;
     },
-    // Rendered inside LeaveContainer, above the same request table.
-    // "admin-leave-requests" is not a key anything queries.
-    invalidateKey: ["employee-leave-request"],
+    // The request table on the same screen — LeaveRequestTableNew.
+    invalidateKey: ["leave-superadmin"],
     onSuccessMessage: () => "Leave request submitted successfully",
     onClose: () => setShowDialog(false),
   });

@@ -26,7 +26,9 @@ export const useSubmitMutation = ({
   mutationFn,
   invalidateKey,
   onSuccessMessage,
-  onClose,
+  // Optional: a button in a row has nothing to close. Called without one, a
+  // change that had worked was reported as "onClose is not a function".
+  onClose = () => {},
 }) => {
   const queryClient = useQueryClient();
   return useMutation({

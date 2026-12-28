@@ -8,7 +8,7 @@ import { differenceInDays, weeksToDays } from "date-fns";
 import {
   createObjectId,
   isValidObjectId,
-  isWriteConflict,
+  withRetriedTransaction,
   withTransaction,
 } from "@/lib/mongodb";
 import { permissionRefusal } from "@/lib/actionAccess";
@@ -32,6 +32,7 @@ import { getWorkSettings } from "../settingsServer/workSettings";
 import { getBankHolidays } from "../holidayServer/holidayServer";
 import { normalizeDateToUTC } from "@/lib/formatDate";
 import { getLeaveYearString } from "@/helper/getLeaveYearString";
+import { currentLeaveYear } from "@/lib/leaveYear";
 import { getLeaveSettings } from "../leaveSettingServer";
 import { HALF_DAY_TYPES, readDayLength } from "@/lib/leaveDayLength";
 import {
@@ -161,7 +162,7 @@ async function requestOwner(requestId) {
  */
 async function bookNewLeave({ data, asked, employeeId, adminId }) {
   const leaveDates = data.leaveDates || [];
-  const result = await withTransaction(async (session) => {
+  return await withRetriedTransaction(async (session) => {
     const overlapCheck = asked.isHalfDay
       ? // The other half of a day already booked is fine; the same half, or a
         // full day, is not.
@@ -194,18 +195,7 @@ async function bookNewLeave({ data, asked, employeeId, adminId }) {
         });
     if (!booked.success) throw new Error(booked.message);
     return booked;
-  });
-
-  // Two bookings touching one balance at the same moment: MongoDB refuses the
-  // second in its own words.
-  if (!result.success && isWriteConflict(result.message)) {
-    return {
-      success: false,
-      message:
-        "This employee's leave was being changed at the same moment. Please try again.",
-    };
-  }
-  return result;
+  }, "This employee's leave was being changed at the same moment. Please try again.");
 }
 
 /**
@@ -297,11 +287,12 @@ export async function adminEmployeeLeaveRequest(data) {
       return { success: false, message: "Choose an employee" };
     }
     // Historical records belong to the leave year of the days taken, not the
-    // year the admin happens to be entering them in.
+    // year the admin happens to be entering them in — and to the company's own
+    // leave year, which need not start in April.
     const earliestLeaveDate = [...leaveDates]
       .map((date) => new Date(date))
       .sort((a, b) => a - b)[0];
-    const leaveYear = getLeaveYearString(earliestLeaveDate || new Date());
+    const leaveYear = await currentLeaveYear(earliestLeaveDate || new Date());
     const commonLeave = await getCommonSpecificLeave({
       employeeId,
       leaveYear,

@@ -196,7 +196,12 @@ const Rota = ({ searchParams }) => {
                               </span>
                               <span className="inline-flex gap-2">
                                 <CalendarDays className="w-4 h-4" />
-                                {format(item?.submitDate || new Date(), "PPP")}
+                                {/* createdAt first: submitDate held the server's
+                                    start time on rotas saved before that was fixed. */}
+                                {format(
+                                  item?.createdAt || item?.submitDate || new Date(),
+                                  "PPP"
+                                )}
                               </span>
                               <span className="inline-flex gap-2">
                                 <CalendarClock className="w-4 h-4" />

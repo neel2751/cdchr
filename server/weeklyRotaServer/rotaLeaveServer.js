@@ -4,7 +4,7 @@ import { format } from "date-fns";
 import { connect } from "@/db/db";
 import { permissionRefusal } from "@/lib/actionAccess";
 import { recordAudit, withAudit } from "@/lib/audit";
-import { isValidObjectId, withTransaction } from "@/lib/mongodb";
+import { isValidObjectId, withRetriedTransaction } from "@/lib/mongodb";
 import { featureRefusal } from "@/lib/requireFeature";
 import { addUtcDays, dayKey, leaveChanges } from "@/lib/rotaLeave";
 import WeeklyRotaModel from "@/models/weeklyRotaModel";
@@ -14,7 +14,7 @@ import {
   everydayShift,
   leaveForRotas,
   rotaRows,
-  rotaSaveMessage,
+  ROTA_CHANGED_MESSAGE,
   writeRotaVersion,
 } from "./rotaStore";
 
@@ -148,7 +148,7 @@ export const applyRotaLeaveChanges = withAudit(
     const { props } = await getServerSideProps();
     const actor = props?.session?.user;
 
-    const result = await withTransaction(async (session) => {
+    const result = await withRetriedTransaction(async (session) => {
       const fallback = await everydayShift(session);
       const done = [];
       for (const rotaId of new Set(chosen.map((u) => String(u.rotaId)))) {
@@ -203,8 +203,8 @@ export const applyRotaLeaveChanges = withAudit(
         throw new Error("Nothing to update: the rota already matches the approved leave.");
       }
       return { success: true, done };
-    });
-    if (!result.success) return { success: false, message: rotaSaveMessage(result.message) };
+    }, ROTA_CHANGED_MESSAGE);
+    if (!result.success) return { success: false, message: result.message };
 
     const { done } = result;
     const days = done.reduce((total, d) => total + d.days, 0);

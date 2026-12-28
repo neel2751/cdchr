@@ -530,6 +530,88 @@ async function main() {
     assert.equal(enough.warning, undefined);
   });
 
+  /* ------------------------------------------- dates, years and records */
+
+  await check("a request whose first day has gone by can still be decided, and its days come back", async () => {
+    const before = await balance(sam);
+    const late = async () => {
+      const leave = await book(sam, [day(0, 3)]);
+      const past = new Date(today.getTime() - 3 * DAY);
+      await inTenant(() =>
+        LeaveRequest.updateOne(
+          { _id: leave._id },
+          { $set: { leaveDates: [past], leaveStartDate: past, leaveEndDate: past } },
+        ),
+      );
+      return leave._id;
+    };
+    const stored = (id) => inTenant(() => LeaveRequest.findById(id).lean());
+
+    const refused = await late();
+    const rejected = await decide(boss, refused, "Rejected");
+    assert.equal(rejected.success, true, rejected.message);
+    assert.equal((await balance(sam)).remaining, before.remaining);
+    assert.equal(String((await stored(refused)).rejectBy), boss._id, "who rejected it was not kept");
+
+    const expired = await late();
+    const res = await as(boss, () => rejectPastLeaveRequest(String(expired), "Expired"));
+    assert.equal(res.success, true, res.message);
+    assert.equal((await stored(expired)).leaveStatus, "Expired");
+    assert.equal(String((await stored(expired)).rejectBy), boss._id);
+    assert.equal((await balance(sam)).remaining, before.remaining);
+
+    const granted = await late();
+    assert.equal((await decide(boss, granted, "Approved")).success, true);
+    assert.equal((await balance(sam)).remaining, before.remaining - 1);
+  });
+
+  await check("a rota is stamped with when it was submitted, not when the server started", async () => {
+    const rota = await rotaOf(2);
+    assert.ok(Math.abs(rota.submitDate - rota.createdAt) < 1000, `${rota.submitDate} / ${rota.createdAt}`);
+  });
+
+  await check("Auto Fill copies the week before the one being filled in", async () => {
+    const copiedFrom = async (w) => {
+      const res = await as(boss, () => getLastWeekRotaForEmployee({ employeeId: sam._id, date: day(0, w) }));
+      return res.success ? key(JSON.parse(res.data).weekStartDate) : null;
+    };
+    assert.equal(await copiedFrom(2), day(0, 1));
+    assert.equal(await copiedFrom(1), day(0, 0));
+    assert.equal(await copiedFrom(0), null);
+  });
+
+  await check("the rota list can be asked for one week", async () => {
+    const res = await as(boss, () => getWeeklyRotaForSuperAdmin({ date: day(0, 1) }));
+    assert.equal(res.success, true, res.message);
+    assert.equal(res.totalCount, 1);
+    const tuesday = await as(boss, () => getWeeklyRotaForSuperAdmin({ date: day(1, 1) }));
+    assert.equal(tuesday.success, false);
+  });
+
+  // Last: it changes the company's leave year under everything above.
+  await check("leave added for somebody goes to the company's own leave year, not April's", async () => {
+    await inTenant(() => LeaveSetting.updateMany({}, { $set: { leaveYearStartMonth: 9 } }));
+    const jo = await hire("Jo");
+    // June 2026 is in the year that began in September 2025.
+    await inTenant(() =>
+      CommonLeave.create({
+        employeeId: jo._id,
+        leaveYear: "2025-26",
+        leaveData: [
+          { leaveType: "Annual Leave", total: 28, used: 0, remaining: 28 },
+          { leaveType: "Unpaid Leave", total: 0, used: 0, remaining: 0 },
+        ],
+      }),
+    );
+    const res = await as(boss, () =>
+      adminEmployeeLeaveRequest({
+        employeeId: jo._id, leaveType: "Annual Leave", dayLength: "full", leaveDates: ["2026-06-03"],
+      }),
+    );
+    assert.equal(res.success, true, res.message);
+    assert.equal((await requestOn(jo, "2026-06-03")).leaveYear, "2025-26");
+  });
+
   /* ---------------------------------------------------------------------- */
 
   const oid = company._id;

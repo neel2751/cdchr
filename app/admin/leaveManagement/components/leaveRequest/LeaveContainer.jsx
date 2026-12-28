@@ -52,10 +52,9 @@ export default function LeaveContainer() {
       }
       return response;
     },
-    // The key LeaveRequestTableNew below actually queries. "leave-requests"
-    // matched nothing and only appeared to work while every mutation refetched
-    // the whole cache.
-    invalidateKey: ["employee-leave-request"],
+    // The root of the key LeaveRequestTableNew below queries, which adds its
+    // filters and page after it.
+    invalidateKey: ["leave-superadmin"],
     onSuccessMessage: () => "Leave request submitted successfully",
     onClose: () => handleClose(),
   });

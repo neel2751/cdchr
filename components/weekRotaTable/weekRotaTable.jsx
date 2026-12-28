@@ -493,9 +493,10 @@ const WeekRotaTable = ({
                     const halfDay = schedule.halfDayLeave?.find(
                       (leave) => leave.date === date
                     );
-                    const isOff =
-                      dayLabel === "Sunday" ||
-                      kindOf(daySchedule.category) === "off";
+                    const isOff = kindOf(daySchedule.category) === "off";
+                    // handleScheduleChange ignores these days, so they are not
+                    // offered as something to change.
+                    const isLocked = nonWorking(dayLabel, date);
                     const isOfficeSite =
                       kindOf(daySchedule.category) === "place";
                     // if (isHoliday) {
@@ -547,7 +548,7 @@ const WeekRotaTable = ({
                         )}
                         <div className="space-y-2">
                           <Select
-                            disabled={dayLabel === "Sunday"}
+                            disabled={isLocked}
                             value={daySchedule.category || ""}
                             onValueChange={(value) =>
                               handleScheduleChange(
@@ -576,7 +577,7 @@ const WeekRotaTable = ({
 
                           <Input
                             type="time"
-                            disabled={isOff || isHoliday}
+                            disabled={isOff || isHoliday || isLocked}
                             value={
                               isOff ? "00:00" : daySchedule.startTime || ""
                             }
@@ -594,7 +595,7 @@ const WeekRotaTable = ({
 
                           <Input
                             type="time"
-                            disabled={isOff || isHoliday}
+                            disabled={isOff || isHoliday || isLocked}
                             value={isOff ? "00:00" : daySchedule.endTime || ""}
                             onChange={(e) =>
                               handleScheduleChange(
@@ -610,6 +611,7 @@ const WeekRotaTable = ({
 
                           {isOfficeSite && (
                             <Select
+                              disabled={isLocked}
                               value={daySchedule.site || ""}
                               onValueChange={(value) =>
                                 handleScheduleChange(

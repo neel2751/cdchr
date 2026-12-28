@@ -20,7 +20,9 @@ const weeklyRotaSchema = new mongoose.Schema(
     attendanceData: [attendance],
     submitDate: {
       type: Date,
-      default: new Date(),
+      // The function, not a call to it: `new Date()` here ran once, so every
+      // rota was stamped with the moment the server last started.
+      default: Date.now,
     },
     // we have to make one for approve  and reject
     approvedBy: {

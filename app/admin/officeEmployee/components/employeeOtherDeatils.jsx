@@ -10,7 +10,8 @@ import LeaveCount from "../../leaveManagement/components/leaveDashboard/leaveCou
 import { Button } from "@/components/ui/button";
 import { EditIcon, ListFilterIcon, PlusIcon, XIcon } from "lucide-react";
 import LeaveRequestNew from "../../leaveManagement/components/leaveRequest/leave-request-new";
-import { format, isPast } from "date-fns";
+import { format } from "date-fns";
+import { isBeforeToday } from "@/lib/formatDate";
 import {
   Card,
   CardContent,
@@ -394,7 +395,7 @@ const LeaveRequestCard = ({ data, handleEdit, handleDelete, queryKey }) => {
         data?.leaveStatus,
       ) ? (
         <></>
-      ) : isPast(data?.leaveStartDate) ? (
+      ) : isBeforeToday(data?.leaveStartDate) ? (
         <CardFooter>
           <AlertDialog>
             <AlertDialogTrigger asChild>

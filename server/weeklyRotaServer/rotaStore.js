@@ -2,7 +2,6 @@ import AttendanceCategoryModel from "@/models/attendanceCategoryModel";
 import LeaveRequestModel from "@/models/leaveRequestModel";
 import WeeklyRotaModel from "@/models/weeklyRotaModel";
 import WeeklyRotaVersionModel from "@/models/weeklyRotaVersionModel";
-import { isWriteConflict } from "@/lib/mongodb";
 import { addUtcDays, summariseLeave } from "@/lib/rotaLeave";
 
 /**
@@ -52,10 +51,6 @@ function summarizeRotaChange(before, after) {
 
 export const ROTA_CHANGED_MESSAGE =
   "This rota was changed by somebody else while you had it open. Close it, open it again and make your change there.";
-
-/** What to tell somebody whose rota change did not go through. */
-export const rotaSaveMessage = (message) =>
-  isWriteConflict(message) ? ROTA_CHANGED_MESSAGE : message;
 
 /**
  * Save a new version of a rota and its history entry. Must run in a

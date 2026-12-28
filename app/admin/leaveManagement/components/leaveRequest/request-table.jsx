@@ -33,7 +33,7 @@ import LeaveRequestStatus from "./request-status";
 import LeaveForm from "./leave-form";
 import React from "react";
 import Shimmer from "@/components/tableStatus/tableLoader";
-import { formatDates } from "@/lib/formatDate";
+import { formatDates, isBeforeToday } from "@/lib/formatDate";
 import { Collapsible, CollapsibleContent } from "@/components/ui/collapsible";
 import { Card, CardContent } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -343,9 +343,14 @@ const NoticeGiven = ({ leaveStartDate, leaveSubmitDate }) => {
 
 const DetailsRow = ({ item, queryKey, onEdit, isSuperAdmin }) => {
   const [isOpen, setIsOpen] = React.useState(false);
-  const { mutate: handleExpire } = useSubmitMutation({
-    mutationFn: async (id) => await rejectPastLeaveRequest(id),
+  const startPassed = isBeforeToday(item?.leaveStartDate);
+  // Closes a request without a verdict on it, and returns its days.
+  const { mutate: withdraw } = useSubmitMutation({
+    mutationFn: async (id) =>
+      await rejectPastLeaveRequest(id, startPassed ? "Expired" : "Cancelled"),
     invalidateKey: queryKey,
+    onSuccessMessage: () =>
+      startPassed ? "Marked as expired" : "Leave request cancelled",
   });
 
   return (
@@ -388,11 +393,15 @@ const DetailsRow = ({ item, queryKey, onEdit, isSuperAdmin }) => {
         </TableCell>
         <TableCell>
           {item?.leaveStatus === "Pending" && item?.employee?.name ? (
-            isPast(new Date(item.leaveStartDate)) ? (
-              // Leave is pending, but the start date has passed — auto mark as rejected
-              <Status title="Expired" />
-            ) : (
-              // Today or future — allow approve & reject
+            <>
+              {/* Still Pending, whatever the date: the days stay off the
+                  balance until somebody decides. This used to read "Expired"
+                  with no way to approve or reject it. */}
+              {startPassed && (
+                <Badge className="mb-1 bg-amber-100 text-amber-800 whitespace-nowrap shadow-none">
+                  Start date passed
+                </Badge>
+              )}
               <LeaveRequestStatus
                 leaveId={item._id}
                 request={item}
@@ -400,7 +409,7 @@ const DetailsRow = ({ item, queryKey, onEdit, isSuperAdmin }) => {
                 allowAccept={true}
                 allowReject={true}
               />
-            )
+            </>
           ) : (
             // Not pending — just show actual status
             <Status title={item?.leaveStatus ?? "Unknown"} />
@@ -461,13 +470,16 @@ const DetailsRow = ({ item, queryKey, onEdit, isSuperAdmin }) => {
                     size="icon"
                     variant="outline"
                     className="hover:bg-red-100 hover:border-red-600"
-                    onClick={() => handleExpire(item._id)}
+                    onClick={() => withdraw(item._id)}
                   >
                     <UndoIcon className="text-rose-600" />
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent>
-                  <p>Leave request expired</p>
+                  <p>
+                    {startPassed ? "Mark as expired" : "Cancel this request"} and
+                    return the days
+                  </p>
                 </TooltipContent>
               </Tooltip>
             )}
@@ -510,33 +522,13 @@ const DetailsRow = ({ item, queryKey, onEdit, isSuperAdmin }) => {
                               <TableCell>
                                 {lh?.leaveStatus === "Pending" &&
                                 item?.employee?.name ? (
-                                  isPast(new Date(lh?.leaveStartDate)) ? (
-                                    <LeaveRequestStatus
-                                      invalidateKey={queryKey}
-                                      leaveId={lh?._id}
-                                      request={lh}
-                                      allowAccept={true}
-                                      allowReject={true}
-                                    />
-                                  ) : isToday(new Date(lh.leaveStartDate)) ? (
-                                    <LeaveRequestStatus
-                                      leaveId={lh?._id}
-                                      request={lh}
-                                      invalidateKey={queryKey}
-                                      allowAccept={false}
-                                      allowReject={true}
-                                    />
-                                  ) : (
-                                    <LeaveRequestStatus
-                                      leaveId={lh?._id}
-                                      request={lh}
-                                      invalidateKey={queryKey}
-                                      allowAccept={true}
-                                      allowReject={true}
-                                    />
-                                  )
-                                ) : isPast(lh?.leaveStartDate) ? (
-                                  <Status title={"Rejected"} />
+                                  <LeaveRequestStatus
+                                    leaveId={lh?._id}
+                                    request={lh}
+                                    invalidateKey={queryKey}
+                                    allowAccept={true}
+                                    allowReject={true}
+                                  />
                                 ) : (
                                   <Status title={lh?.leaveStatus} />
                                 )}

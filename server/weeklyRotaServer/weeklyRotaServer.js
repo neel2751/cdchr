@@ -7,17 +7,16 @@ import {
   leaveForRotas,
   ROTA_CHANGED_MESSAGE,
   rotaRows,
-  rotaSaveMessage,
   writeRotaVersion,
 } from "./rotaStore";
 import { connect } from "@/db/db";
 import WeeklyRotaModel from "@/models/weeklyRotaModel";
 import WeeklyRotaVersionModel from "@/models/weeklyRotaVersionModel";
-import { addDays, isMonday, parseISO, startOfWeek } from "date-fns";
+import { addDays, isMonday, isValid, parseISO, startOfWeek } from "date-fns";
 import { getServerSideProps } from "../session/session";
 import OfficeEmployeeModel from "@/models/officeEmployeeModel";
 import { decrypt } from "@/lib/algo";
-import { createObjectId, isValidObjectId, withTransaction } from "@/lib/mongodb";
+import { createObjectId, isValidObjectId, withRetriedTransaction } from "@/lib/mongodb";
 import { withAudit, recordAudit } from "@/lib/audit";
 import { permissionRefusal } from "@/lib/actionAccess";
 
@@ -69,7 +68,7 @@ export const handleWeeklyRotaWithStatus = withAudit(
         }
 
         data = keepEveryone(existing.attendanceData, data);
-        const saved = await withTransaction(async (session) => ({
+        const saved = await withRetriedTransaction(async (session) => ({
           success: true,
           ...(await writeRotaVersion({
             existing,
@@ -79,9 +78,9 @@ export const handleWeeklyRotaWithStatus = withAudit(
             reason: trimmedReason,
             session,
           })),
-        }));
+        }), ROTA_CHANGED_MESSAGE);
         if (!saved.success) {
-          return { success: false, message: rotaSaveMessage(saved.message) };
+          return { success: false, message: saved.message };
         }
         const { version: nextVersion, summary } = saved;
 
@@ -349,8 +348,13 @@ export async function getLastWeekRotaForEmployee(params) {
     if (!params || !params.employeeId) {
       return { success: false, message: "Employee ID is required" };
     }
-    const { employeeId } = params;
-    let employee;
+    const { employeeId, date } = params;
+    // The week being filled in. Without it, "last week" was the newest rota
+    // there is — a later week, or this very one, when filling in an older week.
+    const before = date ? new Date(date) : null;
+    if (before && !isValid(before)) {
+      return { success: false, message: "Week start date is not valid" };
+    }
     // Connect to MongoDB
     await connect();
     // Fetch the last weekly rota for the employee
@@ -358,6 +362,7 @@ export async function getLastWeekRotaForEmployee(params) {
       {
         $match: {
           "attendanceData.employeeId": createObjectId(employeeId),
+          ...(before ? { weekStartDate: { $lt: before } } : {}),
           isDeleted: false,
         },
       },

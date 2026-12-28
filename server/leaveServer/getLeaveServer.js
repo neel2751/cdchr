@@ -14,7 +14,7 @@ import CommonLeaveModel from "@/models/commonLeaveModel";
 import { createObjectId, withTransaction } from "@/lib/mongodb";
 import { validateLeaveData, refundLeaveDays } from "./helper/helper";
 import RoleBasedModel from "@/models/rolebasedModel";
-import { getLeaveYearString } from "@/helper/getLeaveYearString";
+import { currentLeaveYear } from "@/lib/leaveYear";
 import { normalizeDateToUTC } from "@/lib/formatDate";
 import { getLeaveSettings } from "../leaveSettingServer";
 import OfficeEmployeeModel from "@/models/officeEmployeeModel";
@@ -178,11 +178,8 @@ export async function getLeaveRequestDataAdmin(filterData) {
       match.employeeId = createObjectId(filterEmployeeId);
     }
 
-    if (leaveYear) {
-      match.leaveYear = leaveYear;
-    } else {
-      match.leaveYear = getLeaveYearString(new Date());
-    }
+    // The company's own leave year when none is chosen, not April's.
+    match.leaveYear = leaveYear || (await currentLeaveYear());
 
     if (fromDate && toDate) {
       match.leaveDates = {
@@ -506,7 +503,7 @@ async function rejectLeaveRequest(requestId, adminId, adminComment = "") {
     leaveRequest.leaveStatus = "Rejected";
     leaveRequest.approvedBy = adminId;
     leaveRequest.approvedDate = new Date();
-    leaveRequest.rejectedBy = adminId;
+    leaveRequest.rejectBy = adminId;
     leaveRequest.adminComment = adminComment
       ? adminComment
       : isPast(leaveRequest?.leaveStartDate)
@@ -599,7 +596,7 @@ export async function rejectPastLeaveRequest(requestId, leaveStatus) {
     await commonLeave.save({ session });
     //Step 5: Update the leave request status and add admin rejectoin deatils
     leaveRequest.leaveStatus = leaveStatus || "Rejected";
-    leaveRequest.rejectedBy = adminId;
+    leaveRequest.rejectBy = adminId;
     leaveRequest.wasExpired = leaveStatus === "Expired" ? true : false;
     leaveRequest.adminComment =
       leaveStatus === "Expired"

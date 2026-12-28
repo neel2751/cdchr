@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import mongoose from "mongoose";
 
-import { ACCOUNTS, signIn } from "./helpers";
+import { ACCOUNTS, selectOption, signIn } from "./helpers";
 
 /**
  * Leave and the weekly rota, through the screens.
@@ -88,6 +88,10 @@ test.describe("leave and the weekly rota", () => {
         kind, startTime, endTime, sortOrder, isActive: true, isDeleted: false, createdAt: now, updatedAt: now,
       })),
     );
+    await db.collection("leavecategories").deleteMany({ tenantId });
+    await db.collection("leavecategories").insertOne({
+      tenantId, leaveType: "Annual Leave", total: 28, isActive: true, isDeleted: false, createdAt: now, updatedAt: now,
+    });
     await db.collection("commonleaves").insertOne({
       tenantId,
       employeeId: amy._id,
@@ -208,5 +212,60 @@ test.describe("leave and the weekly rota", () => {
     expect(thursday.category).toBe("OFFICE");
     expect(thursday.startTime).toBe("08:30");
     expect((await amysDay(1, 1)).beforeLeave.startTime).toBe("08:30");
+  });
+
+  test("Sunday cannot be edited, since nobody can be put on it", async ({ page }) => {
+    await signIn(page, ACCOUNTS.acmeSuper);
+    await page.goto("/admin/weeklyRota");
+    await page.locator("svg.lucide-chevron-down").last().click();
+    const cells = page.locator("tr").filter({ hasText: amy.name }).locator("td");
+    // The name, then Monday to Sunday.
+    await expect(cells.nth(7).getByRole("combobox")).toBeDisabled();
+    await expect(cells.nth(6).getByRole("combobox")).toBeEnabled();
+  });
+
+  test("a request starting today or earlier can be decided, and closing one is not an error", async ({ page }) => {
+    const { insertedId: started } = await addLeave(new Date(today.getTime() - 2 * DAY), "Pending");
+    await addLeave(today, "Pending");
+    await signIn(page, ACCOUNTS.acmeSuper);
+    await page.goto("/admin/leaveManagement/request?leaveStatus=Pending");
+
+    const late = page.locator("tr").filter({ hasText: "Start date passed" });
+    await expect(late).toHaveCount(1, { timeout: 30_000 });
+    await expect(page.locator("tr svg.text-green-600")).toHaveCount(2);
+
+    await late.locator("button:has(svg.text-rose-600)").click();
+    await expect(page.getByText("Marked as expired")).toBeVisible();
+    await expect(page.getByText(/is not a function/)).toHaveCount(0);
+    await expect(late).toHaveCount(0);
+    const stored = await db.collection("leaverequests").findOne({ _id: started });
+    expect(stored.leaveStatus).toBe("Expired");
+  });
+
+  test("leave added for an employee appears in the list, and asks about the rota", async ({ page }) => {
+    await signIn(page, ACCOUNTS.acmeSuper);
+    await page.goto("/admin/leaveManagement/request");
+    const rows = page.locator("tr").filter({ hasText: amy.name });
+    await expect(rows.first()).toBeVisible({ timeout: 30_000 });
+    const before = await rows.count();
+
+    await page.getByRole("button", { name: "Add Employee Leave" }).click();
+    const form = page.getByRole("dialog");
+    await selectOption(page, form, "employeeId", new RegExp(amy.name));
+    await selectOption(page, form, "leaveType", "Annual Leave");
+    await form.getByRole("button", { name: "Select Date Range" }).click();
+    const friday = dateOf(4);
+    const month = friday.toLocaleDateString("en-US", { month: "long", timeZone: "UTC" });
+    await page
+      .getByRole("button", { name: new RegExp(`Friday, ${month} ${friday.getUTCDate()}(st|nd|rd|th),`) })
+      .first()
+      .click();
+    await page.keyboard.press("Escape");
+    await form.getByRole("button", { name: "Submit", exact: true }).click();
+
+    const question = page.getByRole("dialog", { name: "Update the weekly rota?" });
+    await expect(question).toContainText("Office (08:30–16:45)");
+    await question.getByRole("button", { name: "Not now" }).click();
+    await expect(rows).toHaveCount(before + 1);
   });
 });
