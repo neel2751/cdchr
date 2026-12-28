@@ -4,6 +4,7 @@ import { createObjectId, isValidObjectId } from "@/lib/mongodb";
 import ClockLocationModel from "@/models/clockLocationModel";
 import OfficeUserModel from "@/models/officeModel";
 import { featureRefusal } from "@/lib/requireFeature";
+import { permissionRefusal } from "@/lib/actionAccess";
 import { getServerSideProps } from "../session/session";
 
 /**
@@ -16,10 +17,22 @@ import { getServerSideProps } from "../session/session";
  *
  * Gating these under `devices` would break the reception desk for any company
  * that has reception but not the inventory module.
+ *
+ * The ones that change the list also need the Reception screen itself
+ * (`deskAdminRefusal`). They checked only the plan, so any signed-in account
+ * in the company could call them — the reception desk included, which could
+ * add its own screen to its list or switch its own lock off.
  */
+async function deskAdminRefusal() {
+  return (
+    (await featureRefusal("reception")) ||
+    (await permissionRefusal(["/admin/reception"]))
+  );
+}
+
 export async function addDevice(data) {
   const { userId, deviceId, deviceName, locationId = null } = data;
-  const refusal = await featureRefusal("reception");
+  const refusal = await deskAdminRefusal();
   if (refusal) return refusal;
 
   try {
@@ -75,7 +88,7 @@ export async function addDevice(data) {
 
 export async function revokeDevice(data) {
   const { userId, deviceId } = data;
-  const refusal = await featureRefusal("reception");
+  const refusal = await deskAdminRefusal();
   if (refusal) return refusal;
 
   try {
@@ -105,7 +118,7 @@ export async function revokeDevice(data) {
 
 export async function toggleDeviceLock(data) {
   const { userId, isEnabled } = data;
-  const refusal = await featureRefusal("reception");
+  const refusal = await deskAdminRefusal();
   if (refusal) return refusal;
   await connect();
   await OfficeUserModel.findByIdAndUpdate(userId, {
@@ -117,76 +130,10 @@ export async function toggleDeviceLock(data) {
   };
 }
 
-// /pages/api/auth/verify-device.js
-
-// export async function verifyDevice(data) {
-//   const { userId, deviceId } = data;
-
-//   try {
-//     await connect();
-//     const user = await OfficeUserModel.findById(userId).lean();
-
-//     if (!user || !user.enforceDeviceLock) {
-//       return res.status(200).json({ authorized: true });
-//     }
-
-//     // Check if the deviceId still exists in the authorized list
-//     const isAuthorized = user.authorizedDevices.some(
-//       (d) => d.deviceId === deviceId
-//     );
-
-//     // from user we have to remove the password
-//     delete user.password;
-
-//     return {
-//       success: true,
-//       authorized: isAuthorized,
-//       data: user,
-//     };
-//   } catch (error) {
-//     console.error("Error verifying device:", error);
-//     return {
-//       success: false,
-//       message: "Internal server error",
-//     };
-//   }
-// }
-
-// Deliberately NOT plan-gated. This is the device-trust check itself, called
-// from /api/reception/verify-device while a session may not yet exist —
-// featureRefusal answers "allowed" without one, so a gate here would look like
-// enforcement while doing nothing. The screens that manage the trusted-device
-// list are gated above, which is where the decision actually belongs.
-export async function verifyDevice(data) {
-  const { userId, deviceId } = data;
-
-  try {
-    await connect();
-    const user = await OfficeUserModel.findById(userId).lean();
-
-    if (!user) {
-      return { success: false, message: "User not found" };
-    }
-
-    // Check if the deviceId still exists in the authorized list
-    // If enforceDeviceLock is OFF, we return true automatically
-    const isAuthorized =
-      !user.enforceDeviceLock ||
-      user.authorizedDevices.some((d) => d.deviceId === deviceId);
-
-    // Safety: Remove sensitive data
-    const { password, ...userData } = user;
-
-    return {
-      success: true,
-      authorized: isAuthorized,
-      data: userData,
-    };
-  } catch (error) {
-    console.error("Error verifying device:", error);
-    return { success: false, message: "Internal server error" };
-  }
-}
+// The device check itself is in app/api/reception/verify-device/route.js.
+// It was `verifyDevice` here, a server action: escaping the tenant for it, as
+// the signed-out caller needs, would have published an endpoint that returns
+// any company's desk record to anyone holding an id.
 
 /**
  * Say which office a reception screen stands in.
@@ -201,7 +148,7 @@ export async function verifyDevice(data) {
  * leaving it pointed somewhere stale.
  */
 export async function setDeviceLocation({ userId, deviceId, locationId } = {}) {
-  const refusal = await featureRefusal("reception");
+  const refusal = await deskAdminRefusal();
   if (refusal) return refusal;
 
   try {

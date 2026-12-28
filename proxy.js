@@ -386,12 +386,18 @@ async function checkRoleMiddleware(req) {
     }
   }
 
-  // we have to check for only hr routes here becuase account is active or not
+  // The reception desk's device lock, on a session that is already open.
+  // Login refuses a screen that is not on the desk's list; this ends the
+  // session when an administrator revokes the screen, turns the lock on or
+  // deactivates the desk afterwards. See app/api/reception/verify-device.
   if (userRole === "reception" && requestedPath.startsWith("/hr")) {
-    const currentDeviceId = token?.deviceId;
+    // From the session, like everything else here. This read `token`, a v4
+    // name the Auth.js v5 migration removed, so every reception request threw
+    // a ReferenceError before any check below could run and the desk never
+    // loaded at all.
+    const currentDeviceId = user?.deviceId;
 
     try {
-      // Use the absolute URL for production
       const baseUrl =
         process.env.NEXTAUTH_URL || `http://${req.headers.get("host")}`;
 
@@ -401,25 +407,26 @@ async function checkRoleMiddleware(req) {
         body: JSON.stringify({ employeeId, deviceId: currentDeviceId }),
       });
 
-      if (!response.ok) {
-        // we have to do next
-        return pass();
-        // return NextResponse.redirect(
-        //   new URL("/unauthorized?action=logout", req.url)
-        // );
-      }
-
-      const { isActive } = await response.json();
-      if (!isActive) {
-        return NextResponse.redirect(
-          new URL("/unauthorized?action=logout", req.url)
-        );
+      // Only a decision ends the session. A route that could not decide
+      // answers 5xx, and that fails open like the account check above, so a
+      // database blip does not sign every desk out.
+      //
+      // It used to `return pass()` here, which also skipped the plan and
+      // role checks below for that request, and the route answered 401 for
+      // "not allowed", so a refusal fell into the same branch and was let
+      // through: the lock was never enforced on an open session.
+      if (response.ok) {
+        const { authorized } = await response.json();
+        if (authorized === false) {
+          return NextResponse.redirect(
+            new URL("/unauthorized?action=logout", req.url)
+          );
+        }
       }
     } catch (err) {
-      console.log("Middleware Fetch Error:", err);
-      // If the fetch itself fails (network error), don't lock them out
-      // unless you want high-security mode.
-      return pass();
+      // The fetch itself failed. Carry on to the checks below rather than
+      // waving the request past them.
+      console.log("Reception device check error:", err);
     }
   }
 

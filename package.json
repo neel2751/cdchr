@@ -41,6 +41,7 @@
     "clock:test:lifecycle": "node --import ./scripts/lib/action-loader.mjs scripts/test-clock-lifecycle.mjs",
     "clock:test:push": "node scripts/test-push-sw.mjs",
     "clock:test:auth": "node --import ./scripts/lib/action-loader.mjs scripts/test-clock-auth.mjs",
+    "reception:test:devices": "TENANT_ENFORCEMENT=enforce node --import ./scripts/lib/action-loader.mjs scripts/test-reception-devices.mjs",
     "clock:test:locations": "node --import ./scripts/lib/alias-loader.mjs scripts/test-clock-locations.mjs",
     "clock:test:policy": "node --import ./scripts/lib/alias-loader.mjs scripts/test-location-policy.mjs",
     "clock:test:tags": "node --import ./scripts/lib/action-loader.mjs scripts/test-clock-tags.mjs",
